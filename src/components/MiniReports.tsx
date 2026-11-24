@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { usePersistentState } from "@/hooks/usePersistentState";
+import { useTaskTags } from "@/hooks/useTaskTags";
 import { STORAGE_KEYS } from "@/lib/constants";
 import {
-  TASK_TAG_META,
   formatDuration,
   sessionsBetween,
   startOfDay,
@@ -27,6 +27,7 @@ interface Metric {
 }
 
 export function MiniReports({ onOpenReports }: MiniReportsProps) {
+  const { getMeta } = useTaskTags();
   const [sessions] = usePersistentState<FocusSession[]>(
     STORAGE_KEYS.sessions,
     EMPTY_SESSIONS,
@@ -88,6 +89,7 @@ export function MiniReports({ onOpenReports }: MiniReportsProps) {
             key={metric.label}
             label={metric.label}
             summary={metric.summary}
+            getMeta={getMeta}
           />
         ))}
       </div>
@@ -98,9 +100,11 @@ export function MiniReports({ onOpenReports }: MiniReportsProps) {
 function MetricCell({
   label,
   summary,
+  getMeta,
 }: {
   label: string;
   summary: FocusSummary;
+  getMeta: (id: string) => { label: string; dot: string };
 }) {
   const detail =
     summary.sessionCount === 0
@@ -109,7 +113,7 @@ function MetricCell({
           summary.sessionCount === 1 ? "session" : "sessions"
         }${
           summary.topTag
-            ? ` · ${TASK_TAG_META[summary.topTag].label}`
+            ? ` · ${getMeta(summary.topTag).label}`
             : ""
         }`;
 
@@ -123,7 +127,7 @@ function MetricCell({
           {summary.topTag ? (
             <span
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                TASK_TAG_META[summary.topTag].dot
+                getMeta(summary.topTag).dot
               }`}
             />
           ) : null}

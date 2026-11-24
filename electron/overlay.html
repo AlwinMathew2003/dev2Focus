@@ -121,6 +121,7 @@
           left 160ms ease,
           width 160ms ease,
           height 160ms ease;
+        will-change: transform, opacity;
       }
 
       .stage.playing .dog {
@@ -151,9 +152,10 @@
         background-size: 400% 200%;
         background-position: 0% 0%;
         filter: drop-shadow(0 18px 24px rgba(0, 0, 0, 0.44));
+        will-change: background-position;
       }
 
-      /* Running sheet: 5 columns x 3 rows (crouch, leap, then the run cycle). */
+      /* Running sheet: 5 columns x 3 rows (the final row is only partly used). */
       .stage.running .dog-sprite {
         background-image: url("./assets/dog-run-sprite-sheet.png");
         background-size: 500% 300%;
@@ -344,9 +346,10 @@
           run: {
             cols: 5,
             rows: 3,
-            totalFrames: 15,
-            // Frames 0-1 are the crouch and leap; frames 2-14 are the run cycle
-            loopStart: 2,
+            // The generated sheet contains 13 frames (the final two cells are
+            // intentionally unused because the source run sequence is uneven).
+            totalFrames: 13,
+            loopStart: 0,
             reducedFrame: 6,
             fps: 20,
           },
@@ -381,13 +384,20 @@
           const elapsed = timestamp - lastFrameTime;
 
           if (elapsed >= frameInterval) {
+            // Advance by every frame that elapsed instead of displaying a
+            // stale pose after a delayed render callback. This keeps the
+            // motion at a steady speed when the desktop compositor briefly
+            // misses a vsync.
+            const framesToAdvance = Math.floor(elapsed / frameInterval);
             lastFrameTime = timestamp - (elapsed % frameInterval);
-            updateSpritePosition(currentFrame, config);
-
-            currentFrame++;
+            currentFrame += framesToAdvance;
             if (currentFrame >= config.totalFrames) {
-              currentFrame = config.loopStart;
+              currentFrame =
+                config.loopStart +
+                ((currentFrame - config.loopStart) %
+                  (config.totalFrames - config.loopStart));
             }
+            updateSpritePosition(currentFrame, config);
           }
 
           rafId = requestAnimationFrame(tickSprite);

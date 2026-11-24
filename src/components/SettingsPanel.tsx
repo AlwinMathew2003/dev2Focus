@@ -133,6 +133,134 @@ export function SettingsPanel({
           />
         </div>
 
+        <div className="mt-6 space-y-3 border-t border-white/10 pt-5">
+          <div>
+            <h3 className="text-sm font-semibold text-white">Task tags</h3>
+            <p className="mt-1 text-xs text-zinc-500">
+              Add, rename, or remove tags used by tasks and reports.
+            </p>
+          </div>
+
+          <form
+            className="flex gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const label = tagDraft.trim();
+              if (!label) return;
+              const slug = label
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "-")
+                .replace(/^-|-$/g, "") || "tag";
+              const id = `${slug}-${Date.now().toString(36)}`;
+              setTaskTags((current) => [
+                ...current,
+                {
+                  id,
+                  label,
+                  dot: "bg-cyan-400",
+                  badge: "border-cyan-400/25 bg-cyan-400/10 text-cyan-300",
+                  bar: "bg-cyan-400",
+                },
+              ]);
+              setTagDraft("");
+            }}
+          >
+            <input
+              value={tagDraft}
+              onChange={(event) => setTagDraft(event.target.value)}
+              maxLength={32}
+              aria-label="New task tag"
+              placeholder="New tag name"
+              className="h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3 text-sm text-white outline-none focus:border-white/30"
+            />
+            <button
+              type="submit"
+              disabled={!tagDraft.trim()}
+              className="h-10 rounded-xl bg-white px-4 text-xs font-semibold text-zinc-900 disabled:opacity-40"
+            >
+              Add
+            </button>
+          </form>
+
+          <ul className="max-h-44 space-y-1 overflow-y-auto">
+            {taskTags.map((tag) => (
+              <li
+                key={tag.id}
+                className="flex items-center gap-2 rounded-xl border border-white/5 bg-black/20 px-2 py-1.5"
+              >
+                {editingTagId === tag.id ? (
+                  <>
+                    <input
+                      autoFocus
+                      value={editTagLabel}
+                      onChange={(event) => setEditTagLabel(event.target.value)}
+                      maxLength={32}
+                      aria-label={`Rename ${tag.label}`}
+                      className="h-8 min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-2 text-xs text-white outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={!editTagLabel.trim()}
+                      onClick={() => {
+                        setTaskTags((current) =>
+                          current.map((item) =>
+                            item.id === tag.id
+                              ? { ...item, label: editTagLabel.trim() }
+                              : item,
+                          ),
+                        );
+                        setEditingTagId(null);
+                      }}
+                      className="text-[11px] font-medium text-emerald-300"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingTagId(null)}
+                      className="text-[11px] text-zinc-400"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className={`h-2 w-2 rounded-full ${tag.dot}`} />
+                    <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">
+                      {tag.label}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Edit ${tag.label}`}
+                      onClick={() => {
+                        setEditingTagId(tag.id);
+                        setEditTagLabel(tag.label);
+                      }}
+                      className="px-1 text-zinc-500 hover:text-sky-300"
+                    >
+                      ✎
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${tag.label}`}
+                      onClick={() => {
+                        if (!window.confirm(`Delete the ${tag.label} tag?`)) return;
+                        setTaskTags((current) =>
+                          current.filter((item) => item.id !== tag.id),
+                        );
+                        if (editingTagId === tag.id) setEditingTagId(null);
+                      }}
+                      className="px-1 text-zinc-500 hover:text-rose-300"
+                    >
+                      ×
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+
         <div className="mt-6 space-y-4 border-t border-white/10 pt-5">
           <ToggleField
             id="auto-start-breaks"

@@ -137,9 +137,9 @@ export function ReportsPanel({ open, onClose }: ReportsPanelProps) {
       monthLabels.map((entry) => [entry.index, entry.label]),
     );
 
-    const tagRows = TASK_TAGS.map((tag) => ({
-      tag,
-      ms: periodSummary.byTag[tag],
+    const tagRows = taskTags.map((tag) => ({
+      tag: tag.id,
+      ms: periodSummary.byTag[tag.id] ?? 0,
     }))
       .filter((row) => row.ms > 0)
       .sort((a, b) => b.ms - a.ms);
@@ -165,7 +165,7 @@ export function ReportsPanel({ open, onClose }: ReportsPanelProps) {
       recentSessions,
       totalSessionCount: sessions.length,
     };
-  }, [open, sessions, trend]);
+  }, [open, sessions, trend, taskTags]);
 
   if (!open || !report) return null;
 
@@ -207,9 +207,9 @@ export function ReportsPanel({ open, onClose }: ReportsPanelProps) {
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           <div className="grid gap-3 sm:grid-cols-3">
-            <SummaryCard label="Today" summary={report.todaySummary} />
-            <SummaryCard label="This week" summary={report.weekSummary} />
-            <SummaryCard label="This month" summary={report.monthSummary} />
+            <SummaryCard label="Today" summary={report.todaySummary} getMeta={getMeta} />
+            <SummaryCard label="This week" summary={report.weekSummary} getMeta={getMeta} />
+            <SummaryCard label="This month" summary={report.monthSummary} getMeta={getMeta} />
           </div>
 
           <section className="mt-4 rounded-2xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
@@ -354,7 +354,7 @@ export function ReportsPanel({ open, onClose }: ReportsPanelProps) {
               ) : (
                 <ul className="mt-4 space-y-3">
                   {report.tagRows.map((row) => {
-                    const meta = TASK_TAG_META[row.tag];
+                    const meta = getMeta(row.tag);
                     return (
                       <li key={row.tag}>
                         <div className="flex items-center justify-between gap-3 text-xs">
@@ -403,7 +403,7 @@ export function ReportsPanel({ open, onClose }: ReportsPanelProps) {
               ) : (
                 <ul className="mt-4 space-y-2">
                   {report.recentSessions.map((session) => {
-                    const meta = TASK_TAG_META[session.tag];
+                    const meta = getMeta(session.tag);
                     return (
                       <li
                         key={session.id}
@@ -451,9 +451,11 @@ export function ReportsPanel({ open, onClose }: ReportsPanelProps) {
 function SummaryCard({
   label,
   summary,
+  getMeta,
 }: {
   label: string;
   summary: FocusSummary;
+  getMeta: (id: string) => { label: string };
 }) {
   const detail =
     summary.sessionCount === 0
@@ -462,7 +464,7 @@ function SummaryCard({
           summary.sessionCount === 1 ? "session" : "sessions"
         }${
           summary.topTag
-            ? ` · ${TASK_TAG_META[summary.topTag].label}`
+            ? ` · ${getMeta(summary.topTag).label}`
             : ""
         }`;
 
