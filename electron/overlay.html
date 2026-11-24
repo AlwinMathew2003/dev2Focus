@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+    />
+    <title>Break reminder</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --rose: #fb7185;
+        --bubble: #fdf7ea;
+        --bubble-ink: #292524;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: transparent;
+        overflow: hidden;
+      }
+
+      body {
+        font-family:
+          ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        pointer-events: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      .stage {
+        position: fixed;
+        inset: 0;
+        opacity: 0;
+        transition: opacity 320ms ease;
+      }
+
+      html.visible .stage {
+        opacity: 1;
+      }
+
+      .banner {
+        position: absolute;
+        top: 4vh;
+        left: 50%;
+        width: min(640px, calc(100vw - 40px));
+        padding: 18px 24px 17px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 24px;
+        background:
+          radial-gradient(
+            circle at 0% 0%,
+            rgba(244, 63, 94, 0.28),
+            transparent 58%
+          ),
+          rgba(24, 24, 27, 0.95);
+        box-shadow:
+          0 24px 70px rgba(0, 0, 0, 0.45),
+          inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        backdrop-filter: blur(18px);
+        transform: translate(-50%, -14px) scale(0.97);
+        opacity: 0;
+        transition:
+          opacity 300ms ease,
+          transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+
+      html.visible .stage.playing .banner {
+        opacity: 1;
+        transform: translate(-50%, 0) scale(1);
+        transition-delay: 2000ms;
+      }
+
+      html.visible .stage.running .banner {
+        opacity: 0;
+        transform: translate(-50%, -10px) scale(0.98);
+        transition-delay: 0ms;
+      }
+
+      .eyebrow {
+        margin: 0;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.28em;
+        text-transform: uppercase;
+        color: var(--rose);
+      }
+
+      .banner-title {
+        margin: 4px 0 0;
+        font-size: 21px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+        color: #fafafa;
+      }
+
+      .banner-message {
+        margin: 4px 0 0;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #a1a1aa;
+      }
+
+      .dog {
+        position: absolute;
+        left: 5vw;
+        bottom: 4vh;
+        z-index: 1;
+        width: 210px;
+        height: 210px;
+        transform: translateX(calc(-5vw - 130%));
+        opacity: 0;
+        transition:
+          left 160ms ease,
+          width 160ms ease,
+          height 160ms ease;
+      }
+
+      .stage.playing .dog {
+        animation: dog-enter 900ms cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+      }
+
+      .stage.running .dog {
+        /* The run cells are wider, so grow the sprite and shift the box left
+           to keep the dog's collar and feet where they were while wagging. */
+        left: max(0px, calc(5vw - 51px));
+        width: 280px;
+        height: 280px;
+        transform: translateX(0);
+        animation: dog-run 2800ms cubic-bezier(0.45, 0.05, 0.55, 0.95) 100ms
+          both;
+        opacity: 1;
+      }
+
+      /* Wagging sheet: 4 columns x 2 rows. The sheet plays a ping-pong tail
+         sweep, so it can loop without a jump. */
+      .dog-sprite {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        background-image: url("./assets/dog-wagging-tail-sprite-sheet.png");
+        background-repeat: no-repeat;
+        background-size: 400% 200%;
+        background-position: 0% 0%;
+        filter: drop-shadow(0 18px 24px rgba(0, 0, 0, 0.44));
+      }
+
+      /* Running sheet: 5 columns x 3 rows (crouch, leap, then the run cycle). */
+      .stage.running .dog-sprite {
+        background-image: url("./assets/dog-run-sprite-sheet.png");
+        background-size: 500% 300%;
+      }
+
+      .dog-bubble {
+        position: absolute;
+        left: calc(6vw + 215px);
+        bottom: calc(4vh + 152px);
+        z-index: 2;
+        max-width: 290px;
+        padding: 12px 18px;
+        border-radius: 18px;
+        background: var(--bubble);
+        color: var(--bubble-ink);
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.38);
+        font-size: 15px;
+        font-weight: 600;
+        line-height: 1.4;
+        transform: translateY(10px) scale(0.94);
+        transform-origin: 0% 100%;
+        opacity: 0;
+        transition:
+          opacity 260ms ease,
+          transform 360ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+
+      .dog-bubble::after {
+        content: "";
+        position: absolute;
+        left: -13px;
+        bottom: 14px;
+        width: 0;
+        height: 0;
+        border-top: 9px solid transparent;
+        border-bottom: 9px solid transparent;
+        border-right: 14px solid var(--bubble);
+      }
+
+      html.visible .stage.playing .dog-bubble {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        transition-delay: 2500ms;
+      }
+
+      html.visible .stage.running .dog-bubble {
+        opacity: 0;
+        transform: translateY(8px) scale(0.95);
+        transition-delay: 0ms;
+      }
+
+      .progress {
+        position: absolute;
+        bottom: 3.2vh;
+        left: 50%;
+        width: min(440px, 62vw);
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.1);
+        transform: translateX(-50%);
+        overflow: hidden;
+        opacity: 0;
+        transition: opacity 320ms ease;
+      }
+
+      html.visible .progress {
+        opacity: 1;
+        transition-delay: 260ms;
+      }
+
+      .progress-bar {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #fb7185, #f43f5e);
+        transform-origin: left center;
+        transform: scaleX(0);
+      }
+
+      @keyframes dog-enter {
+        from {
+          transform: translateX(calc(-5vw - 130%));
+          opacity: 0;
+        }
+        30% {
+          opacity: 1;
+        }
+        to {
+          transform: translateX(0);
+          opacity: 1;
+        }
+      }
+
+      @keyframes dog-run {
+        from {
+          transform: translateX(0);
+        }
+        to {
+          transform: translateX(calc(100vw + 45%));
+        }
+      }
+
+      @keyframes drain {
+        from {
+          transform: scaleX(1);
+        }
+        to {
+          transform: scaleX(0);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .stage.playing .dog {
+          animation: dog-enter 200ms ease forwards;
+        }
+
+        .stage.running .dog {
+          animation: none;
+          transform: translateX(0);
+          opacity: 1;
+        }
+
+        html.visible .stage.running .banner {
+          opacity: 1;
+          transform: translate(-50%, 0) scale(1);
+        }
+
+        html.visible .stage.running .dog-bubble {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage" class="stage">
+      <div id="banner" class="banner" role="status" aria-live="polite">
+        <p class="eyebrow">Break reminder</p>
+        <p id="banner-title" class="banner-title">Time for a break</p>
+        <p id="banner-message" class="banner-message">
+          Look away from the screen, stretch, and sip some water.
+        </p>
+      </div>
+
+      <div id="dog-bubble" class="dog-bubble" aria-hidden="true">
+        Break time! Stretch a little.
+      </div>
+
+      <div id="dog" class="dog">
+        <div
+          id="dog-sprite"
+          class="dog-sprite"
+          role="img"
+          aria-label="A cartoon puppy wagging its tail"
+        ></div>
+      </div>
+
+      <div class="progress" aria-hidden="true">
+        <span id="progress-bar" class="progress-bar"></span>
+      </div>
+    </div>
+
+    <script>
+      (() => {
+        const root = document.documentElement;
+        const stage = document.getElementById("stage");
+        const title = document.getElementById("banner-title");
+        const message = document.getElementById("banner-message");
+        const bubble = document.getElementById("dog-bubble");
+        const progressBar = document.getElementById("progress-bar");
+        const dogSprite = document.getElementById("dog-sprite");
+
+        const DEFAULT_DURATION = 11000;
+        const RUN_DELAY = 7000;
+        let runTimer = null;
+
+        // Sprite sheet grid configurations
+        const SPRITES = {
+          wag: {
+            cols: 4,
+            rows: 2,
+            totalFrames: 8,
+            loopStart: 0,
+            reducedFrame: 0,
+            fps: 12,
+          },
+          run: {
+            cols: 5,
+            rows: 3,
+            totalFrames: 15,
+            // Frames 0-1 are the crouch and leap; frames 2-14 are the run cycle
+            loopStart: 2,
+            reducedFrame: 6,
+            fps: 20,
+          },
+        };
+
+        let animState = "wag";
+        let currentFrame = 0;
+        let lastFrameTime = 0;
+        let rafId = null;
+        const prefersReducedMotion = window.matchMedia(
+          "(prefers-reduced-motion: reduce)"
+        );
+
+        function updateSpritePosition(frameIndex, config) {
+          const col = frameIndex % config.cols;
+          const row = Math.floor(frameIndex / config.cols);
+          const posX = config.cols > 1 ? (col / (config.cols - 1)) * 100 : 0;
+          const posY = config.rows > 1 ? (row / (config.rows - 1)) * 100 : 0;
+          dogSprite.style.backgroundPosition = `${posX}% ${posY}%`;
+        }
+
+        function tickSprite(timestamp) {
+          if (prefersReducedMotion.matches) {
+            updateSpritePosition(SPRITES[animState].reducedFrame, SPRITES[animState]);
+            return;
+          }
+
+          const config = SPRITES[animState];
+          const frameInterval = 1000 / config.fps;
+
+          if (!lastFrameTime) lastFrameTime = timestamp;
+          const elapsed = timestamp - lastFrameTime;
+
+          if (elapsed >= frameInterval) {
+            lastFrameTime = timestamp - (elapsed % frameInterval);
+            updateSpritePosition(currentFrame, config);
+
+            currentFrame++;
+            if (currentFrame >= config.totalFrames) {
+              currentFrame = config.loopStart;
+            }
+          }
+
+          rafId = requestAnimationFrame(tickSprite);
+        }
+
+        function setSpriteAnimation(state) {
+          animState = state;
+          currentFrame = 0;
+          lastFrameTime = 0;
+          updateSpritePosition(
+            prefersReducedMotion.matches ? SPRITES[state].reducedFrame : 0,
+            SPRITES[state]
+          );
+
+          if (rafId) cancelAnimationFrame(rafId);
+          rafId = requestAnimationFrame(tickSprite);
+        }
+
+        function stopSpriteAnimation() {
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+          }
+        }
+
+        function show(payload) {
+          const data = payload || {};
+          const duration =
+            Number.isFinite(data.durationMs) && data.durationMs > 0
+              ? data.durationMs
+              : DEFAULT_DURATION;
+
+          title.textContent = data.title || "Time for a break";
+          message.textContent =
+            data.message ||
+            "Look away from the screen, stretch, and sip some water.";
+          bubble.textContent =
+            data.bubble || data.title || "Break time! Stretch a little.";
+
+          if (runTimer) clearTimeout(runTimer);
+
+          root.classList.add("visible");
+          stage.classList.remove("playing", "running");
+          void stage.offsetWidth;
+          stage.classList.add("playing");
+
+          // Start wagging animation
+          setSpriteAnimation("wag");
+
+          runTimer = setTimeout(() => {
+            stage.classList.add("running");
+            // Switch to running sprite sheet
+            setSpriteAnimation("run");
+            runTimer = null;
+          }, Math.min(RUN_DELAY, Math.max(1200, duration - 2600)));
+
+          progressBar.style.animation = "none";
+          void progressBar.offsetWidth;
+          progressBar.style.animation = `drain ${duration}ms linear forwards`;
+        }
+
+        function hide() {
+          if (runTimer) {
+            clearTimeout(runTimer);
+            runTimer = null;
+          }
+
+          stopSpriteAnimation();
+          root.classList.remove("visible");
+          stage.classList.remove("playing", "running");
+        }
+
+        if (window.breakOverlay) {
+          window.breakOverlay.onShow(show);
+          window.breakOverlay.onHide(hide);
+        }
+      })();
+    </script>
+  </body>
+</html>

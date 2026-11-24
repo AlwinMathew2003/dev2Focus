@@ -16,6 +16,36 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
+## Desktop break buddy
+
+When a focus session ends, a small dog sits at the side of every connected
+screen, wags its tail, tells you to take a break in a speech bubble, and then
+runs away. This runs outside the browser:
+
+```bash
+npm run desktop
+```
+
+That command starts the Next.js dev server and the Electron overlay together.
+Use `npm run overlay` if the web app is already running. The overlay listens on
+`127.0.0.1:43219` and can be previewed from the app's Settings panel.
+
+The dog's wagging and running animations are sprite sheets in
+`electron/assets/`. They are generated from the source artwork by
+`electron/scripts/build-dog-sprites.py`; rerun that script after changing the
+source images.
+
+On Linux with Wayland the overlay runs through XWayland so it can cover every
+monitor and stay above other windows; make sure XWayland is installed.
+
+## Local data
+
+Timer settings, task details, completed focus sessions, and session counts are
+saved in the browser's IndexedDB database. Tasks can be added, edited, marked
+complete, and deleted. Existing data in `localStorage` is migrated the first
+time the app opens after this update. Data stays in this browser profile and is
+not synced to an account or server.
+
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
