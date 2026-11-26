@@ -138,7 +138,7 @@
         width: 280px;
         height: 280px;
         transform: translateX(0);
-        animation: dog-run 2800ms linear 100ms both;
+        animation: dog-run 2800ms cubic-bezier(0.45, 0.05, 0.55, 0.95) 100ms both;
         opacity: 1;
       }
 
@@ -154,28 +154,13 @@
         background-size: 400% 200%;
         background-position: 0% 0%;
         filter: drop-shadow(0 18px 24px rgba(0, 0, 0, 0.44));
-        opacity: 0;
-        will-change: background-position, transform;
+        will-change: background-position;
       }
 
-      .dog-wag-sprite {
-        background-image: url("./assets/dog-wagging-tail-sprite-sheet.png");
-        background-size: 400% 200%;
-        opacity: 1;
-      }
-
-      /* The generated run cycle has 20 poses in a 5 by 4 grid. */
-      .dog-run-sprite {
+      /* Running sheet: 5 columns x 3 rows (the final row is only partly used). */
+      .stage.running .dog-sprite {
         background-image: url("./assets/dog-run-sprite-sheet.png");
-        background-size: 500% 400%;
-      }
-
-      .stage.running .dog-wag-sprite {
-        opacity: 0;
-      }
-
-      .stage.running .dog-run-sprite {
-        opacity: 1;
+        background-size: 500% 300%;
       }
 
       .dog-bubble {
@@ -269,10 +254,10 @@
 
       @keyframes dog-run {
         from {
-          transform: translate3d(0, 0, 0);
+          transform: translateX(0);
         }
         to {
-          transform: translate3d(calc(100vw + 45%), 0, 0);
+          transform: translateX(calc(100vw + 45%));
         }
       }
 
@@ -322,21 +307,12 @@
         Break time! Stretch a little.
       </div>
 
-      <div
-        id="dog"
-        class="dog"
-        role="img"
-        aria-label="A cartoon puppy wagging its tail"
-      >
+      <div id="dog" class="dog">
         <div
-          id="dog-wag-sprite"
-          class="dog-sprite dog-wag-sprite"
-          aria-hidden="true"
-        ></div>
-        <div
-          id="dog-run-sprite"
-          class="dog-sprite dog-run-sprite"
-          aria-hidden="true"
+          id="dog-sprite"
+          class="dog-sprite"
+          role="img"
+          aria-label="A cartoon puppy wagging its tail"
         ></div>
       </div>
 
@@ -353,10 +329,7 @@
         const message = document.getElementById("banner-message");
         const bubble = document.getElementById("dog-bubble");
         const progressBar = document.getElementById("progress-bar");
-        const dogSprites = {
-          wag: document.getElementById("dog-wag-sprite"),
-          run: document.getElementById("dog-run-sprite"),
-        };
+        const dogSprite = document.getElementById("dog-sprite");
 
         const DEFAULT_DURATION = 11000;
         const RUN_DELAY = 7000;
@@ -374,14 +347,12 @@
           },
           run: {
             cols: 5,
-            rows: 4,
-            // Play only the six aligned gallop poses, skipping the generated
-            // sheet's sitting and standing frames that cause visible jumps.
-            frameOrder: [10, 11, 12, 13, 14, 16],
-            totalFrames: 6,
+            rows: 3,
+            // The original run sheet has 13 populated frames.
+            totalFrames: 13,
             loopStart: 0,
-            reducedFrame: 0,
-            fps: 12,
+            reducedFrame: 6,
+            fps: 20,
           },
         };
 
@@ -394,12 +365,11 @@
         );
 
         function updateSpritePosition(frameIndex, config) {
-          const spriteFrame = config.frameOrder?.[frameIndex] ?? frameIndex;
-          const col = spriteFrame % config.cols;
-          const row = Math.floor(spriteFrame / config.cols);
+          const col = frameIndex % config.cols;
+          const row = Math.floor(frameIndex / config.cols);
           const posX = config.cols > 1 ? (col / (config.cols - 1)) * 100 : 0;
           const posY = config.rows > 1 ? (row / (config.rows - 1)) * 100 : 0;
-          dogSprites[animState].style.backgroundPosition = `${posX}% ${posY}%`;
+          dogSprite.style.backgroundPosition = `${posX}% ${posY}%`;
         }
 
         function tickSprite(timestamp) {
