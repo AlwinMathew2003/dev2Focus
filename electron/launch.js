@@ -5,15 +5,20 @@ const path = require("node:path");
 const electronPath = require("electron");
 
 const appRoot = path.resolve(__dirname, "..");
-const args = [];
+const args = process.argv.slice(2);
 
 // Wayland does not let normal clients position or pin their windows. Running
 // through XWayland gives the overlay the screen placement and stacking it needs.
-if (process.platform === "linux" && process.env.DISPLAY) {
-  args.push("--ozone-platform=x11", "--enable-transparent-visuals");
+if (process.platform === "linux") {
+  if (!args.some((arg) => arg.startsWith("--ozone-platform"))) {
+    args.unshift("--ozone-platform=x11");
+  }
+  if (!args.includes("--enable-transparent-visuals")) {
+    args.unshift("--enable-transparent-visuals");
+  }
 }
 
-args.push(...process.argv.slice(2), appRoot);
+args.push(appRoot);
 
 const child = spawn(electronPath, args, { stdio: "inherit" });
 

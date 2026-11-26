@@ -13,6 +13,14 @@ import {
   isBreakOverlayAvailable,
   showBreakOverlay,
 } from "@/lib/breakOverlay";
+import {
+  getDesktopDataFolderPath,
+  isDesktopStorageAvailable,
+  openDesktopDataFolder,
+} from "@/lib/desktop-storage";
+import { playChime } from "@/lib/sound";
+
+const MAX_CUSTOM_TUNE_BYTES = 5 * 1024 * 1024;
 
 interface SettingsPanelProps {
   open: boolean;
@@ -39,6 +47,9 @@ export function SettingsPanel({
   const [tagDraft, setTagDraft] = useState("");
   const [editingTagId, setEditingTagId] = useState<string | null>(null);
   const [editTagLabel, setEditTagLabel] = useState("");
+  const [dataFolderPath, setDataFolderPath] = useState("");
+  const [dataFolderError, setDataFolderError] = useState("");
+  const [customTuneError, setCustomTuneError] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -47,6 +58,19 @@ export function SettingsPanel({
     void isBreakOverlayAvailable().then((available) => {
       if (active) setOverlayAvailable(available);
     });
+
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !isDesktopStorageAvailable()) return;
+
+    let active = true;
+    void getDesktopDataFolderPath().then((folderPath) => {
+      if (active && folderPath) setDataFolderPath(folderPath);
+    }).catch(() => undefined);
 
     return () => {
       active = false;
@@ -261,6 +285,39 @@ export function SettingsPanel({
           </ul>
         </div>
 
+        {isDesktopStorageAvailable() ? (
+          <div className="mt-6 space-y-3 border-t border-white/10 pt-5">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Local data folder</h3>
+              <p className="mt-1 text-xs text-zinc-500">
+                Your settings, tasks, tags, and focus-session chart data are saved as JSON files here.
+              </p>
+              {dataFolderPath ? (
+                <p className="mt-2 break-all rounded-lg bg-black/30 px-2.5 py-2 font-mono text-[10px] text-zinc-400">
+                  {dataFolderPath}
+                </p>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDataFolderError("");
+                void openDesktopDataFolder().catch(() => {
+                  setDataFolderError("Could not open the data folder.");
+                });
+              }}
+              className="inline-flex h-9 items-center justify-center rounded-full border border-white/10 px-4 text-xs font-semibold text-zinc-200 transition hover:border-white/20 hover:bg-white/5"
+            >
+              Open data folder
+            </button>
+            {dataFolderError ? (
+              <p role="alert" className="text-xs text-rose-300">
+                {dataFolderError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="mt-6 space-y-4 border-t border-white/10 pt-5">
           <ToggleField
             id="auto-start-breaks"
@@ -283,6 +340,88 @@ export function SettingsPanel({
             checked={settings.soundEnabled}
             onChange={(checked) => onChange({ soundEnabled: checked })}
           />
+          <div className="space-y-2 rounded-2xl border border-white/5 bg-black/20 p-3">
+            <div>
+              <label
+                htmlFor="custom-completion-tune"
+                className="text-sm text-zinc-200"
+              >
+                Ringing sound
+              </label>
+              <p className="mt-0.5 text-xs text-zinc-500">
+                Choose the sound that plays when a session ends. Audio files up to 5 MB.
+              </p>
+            </div>
+            <input
+              id="custom-completion-tune"
+              type="file"
+              accept="audio/*"
+              aria-describedby="custom-tune-help"
+              onChange={(event) => {
+                const input = event.currentTarget;
+                const file = input.files?.[0];
+                input.value = "";
+                if (!file) return;
+
+                if (file.type && !file.type.startsWith("audio/")) {
+                  setCustomTuneError("Choose an audio file.");
+                  return;
+                }
+                if (file.size > MAX_CUSTOM_TUNE_BYTES) {
+                  setCustomTuneError("Audio files must be 5 MB or smaller.");
+                  return;
+                }
+
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (typeof reader.result !== "string") {
+                    setCustomTuneError("Could not read that audio file.");
+                    return;
+                  }
+                  onChange({
+                    customTuneDataUrl: reader.result,
+                    customTuneName: file.name,
+                  });
+                  setCustomTuneError("");
+                };
+                reader.onerror = () => {
+                  setCustomTuneError("Could not read that audio file.");
+                };
+                reader.readAsDataURL(file);
+              }}
+              className="block w-full text-xs text-zinc-400 file:mr-3 file:rounded-full file:border-0 file:bg-white/10 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-zinc-200"
+            />
+            <p id="custom-tune-help" className="truncate text-xs text-zinc-500">
+              {settings.customTuneName || "No custom tune selected"}
+            </p>
+            {customTuneError ? (
+              <p role="alert" className="text-xs text-rose-300">
+                {customTuneError}
+              </p>
+            ) : null}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={!settings.customTuneDataUrl}
+                onClick={() => playChime(settings.customTuneDataUrl)}
+                className="inline-flex h-8 items-center justify-center rounded-full border border-white/10 px-3 text-xs font-semibold text-zinc-200 transition hover:border-white/20 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Preview tune
+              </button>
+              {settings.customTuneDataUrl ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange({ customTuneDataUrl: "", customTuneName: "" });
+                    setCustomTuneError("");
+                  }}
+                  className="inline-flex h-8 items-center justify-center rounded-full px-3 text-xs text-zinc-400 transition hover:text-white"
+                >
+                  Remove
+                </button>
+              ) : null}
+            </div>
+          </div>
         </div>
 
         <div className="mt-6 space-y-4 border-t border-white/10 pt-5">

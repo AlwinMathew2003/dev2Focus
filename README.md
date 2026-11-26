@@ -38,15 +38,81 @@ source images.
 On Linux with Wayland the overlay runs through XWayland so it can cover every
 monitor and stay above other windows; make sure XWayland is installed.
 
+## Desktop downloads and releases
+
+The home page includes installation notes for Linux, Windows, and macOS. To
+build installers locally on the matching operating system, run one of:
+
+```bash
+npm run dist:linux # Linux AppImage
+npm run dist:win   # Windows installer (.exe)
+npm run dist:mac   # macOS disk images (.dmg), Intel and Apple silicon
+```
+
+Desktop installers are built and attached to GitHub Releases when a `v*` tag is
+pushed. To publish a version, update the version in `package.json`, commit the
+change, then push a matching tag (for example `v0.1.1`). The builds run on native
+Linux, Windows, and macOS GitHub Actions runners. The Windows and macOS builds
+are currently unsigned; Windows SmartScreen or macOS Gatekeeper may show a
+first-run warning.
+
+The Linux AppImage selects X11 automatically. XWayland must be installed and
+available in the session; it is required for the always-on-top, multi-monitor
+break overlay under Wayland. You should not need to pass
+`--ozone-platform=x11` manually.
+
 ## Local data
 
-Timer settings, task details, completed focus sessions, and session counts are
-saved in the browser's IndexedDB database. Tasks can be added, edited, marked
-complete, and deleted. Existing data in `localStorage` is migrated the first
-time the app opens after this update. Data stays in this browser profile and is
-not synced to an account or server.
+All user details and timing chart data are stored in a dedicated folder for the
+desktop app.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- **Web build:** uses IndexedDB (with a one-time migration from `localStorage`).
+- **Desktop app (Electron):** uses a **dedicated `data/` folder** inside
+  Electron's writable per-user application data directory. The folder is
+  separate from the installed app, so upgrades do not replace it. Settings
+  shows the folder path and has an **Open data folder** button. It contains:
+
+  ```
+  data/
+    settings.json
+    completed_sessions.json
+    focus_sessions.json
+    tasks.json
+    task_tags.json
+  ```
+
+  Existing desktop data in `localStorage` is migrated into these files the
+  first time the updated app runs. Browser builds continue to use IndexedDB.
+
+In both cases data stays in the local app profile and is not synced to an
+account or server.
+
+## Linux rendering
+
+The desktop app uses software rendering by default on Linux. Chromium's GPU
+process can fail to start on Linux/XWayland (especially without a usable GPU)
+and Chromium then aborts the whole app with `GPU process isn't usable.
+Goodbye.` The timer and the sprite-sheet overlay are light enough that software
+rendering is smoother and more reliable.
+
+If your machine has a working GPU and you want hardware acceleration back:
+
+```bash
+POMODORO_HARDWARE_ACCELERATION=1 npm run overlay
+# or, for the packaged app:
+POMODORO_HARDWARE_ACCELERATION=1 ./Pomodoro\ Timer-0.1.0.AppImage
+```
+
+You can also force software rendering explicitly:
+
+```bash
+POMODORO_SOFTWARE_RENDERING=1 npm run overlay
+# or, for the packaged app:
+./Pomodoro\ Timer-0.1.0.AppImage --software-rendering
+```
+
+You can start editing the page by modifying `src/app/page.tsx`. The page
+auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 

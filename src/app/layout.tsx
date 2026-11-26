@@ -22,9 +22,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} min-h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} min-h-full scroll-none antialiased`}
     >
-      <body className="flex min-h-dvh flex-col bg-zinc-950 text-zinc-100">
+      <body className="scroll-none flex min-h-dvh flex-col bg-zinc-950 text-zinc-100">
         {children}
       </body>
     </html>

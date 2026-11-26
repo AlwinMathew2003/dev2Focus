@@ -1,4 +1,6 @@
 import { PomodoroTimer } from "@/components/PomodoroTimer";
+import { DesktopDownloads } from "@/components/DesktopDownloads";
+import { WebBanner } from "@/components/WebBanner";
 
 export default function Home() {
   return (
@@ -7,8 +9,10 @@ export default function Home() {
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_15%_0%,rgba(244,63,94,0.14),transparent_45%),radial-gradient(circle_at_85%_100%,rgba(56,189,248,0.12),transparent_45%)]"
       />
-      <div className="relative z-10 flex w-full max-w-6xl flex-1 flex-col">
+      <div className="pointer-events-auto relative z-10 flex w-full max-w-6xl flex-1 flex-col">
+        <WebBanner />
         <PomodoroTimer />
+        <DesktopDownloads />
       </div>
     </main>
   );

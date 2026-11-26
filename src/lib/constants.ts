@@ -12,6 +12,8 @@ export interface Settings {
   autoStartBreaks: boolean;
   autoStartFocus: boolean;
   soundEnabled: boolean;
+  customTuneDataUrl: string;
+  customTuneName: string;
   desktopReminders: boolean;
 }
 
@@ -23,6 +25,8 @@ export const DEFAULT_SETTINGS: Settings = {
   autoStartBreaks: true,
   autoStartFocus: false,
   soundEnabled: true,
+  customTuneDataUrl: "",
+  customTuneName: "",
   desktopReminders: true,
 };
 

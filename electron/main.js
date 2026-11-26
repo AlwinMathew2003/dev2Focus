@@ -1,17 +1,55 @@
-const { app, BrowserWindow, screen } = require("electron");
+const { app, BrowserWindow, screen, ipcMain, shell } = require("electron");
 const http = require("node:http");
+const fs = require("node:fs");
 const path = require("node:path");
 
-const OVERLAY_PORT = Number(process.env.BREAK_OVERLAY_PORT) || 43219;
+const DEFAULT_OVERLAY_PORT = app.isPackaged ? 43219 : 43220;
+const OVERLAY_PORT =
+  Number(process.env.BREAK_OVERLAY_PORT) || DEFAULT_OVERLAY_PORT;
 const OVERLAY_DURATION_MS = 11000;
 const MAX_BODY_BYTES = 16 * 1024;
+const DEV_URL = "http://localhost:3000";
+const MAX_DEV_LOAD_RETRIES = 30;
 
-// The overlay is always launched through electron/launch.js, which selects
-// XWayland on Linux. That is required for positioning the window on the active
-// monitor and keeping it above normal windows under Wayland.
-if (process.platform === "linux") {
+const isLinux = process.platform === "linux";
+
+// Packaged and development launches should be able to run side by side. Give
+// development its own user-data path so Electron uses a separate
+// single-instance lock (and keeps development data separate from user data).
+if (!app.isPackaged) {
+  app.setPath("userData", `${app.getPath("userData")}-development`);
+}
+
+// Wayland does not let normal clients position or pin their windows. The
+// desktop break overlay depends on those features, so use XWayland on Linux
+// for both packaged and development launches. Keep an explicit CLI choice
+// (for example --ozone-platform=wayland) if the user supplied one.
+if (isLinux && !app.commandLine.hasSwitch("ozone-platform")) {
+  app.commandLine.appendSwitch("ozone-platform", "x11");
+}
+
+if (isLinux) {
+  app.commandLine.appendSwitch("enable-transparent-visuals");
+}
+
+// Chromium's GPU process regularly fails to launch under Linux/XWayland on
+// machines without a usable GPU (or with a strict driver/compositor setup).
+// When that happens Chromium aborts the whole app with "GPU process isn't
+// usable. Goodbye." before the window is even usable. The timer and the
+// sprite-sheet overlay are light enough for software rendering, so use it by
+// default on Linux. Set POMODORO_HARDWARE_ACCELERATION=1 to opt back in.
+const SOFTWARE_RENDERING =
+  process.env.POMODORO_SOFTWARE_RENDERING === "1" ||
+  process.argv.includes("--software-rendering") ||
+  (isLinux && process.env.POMODORO_HARDWARE_ACCELERATION !== "1");
+
+if (SOFTWARE_RENDERING) {
   app.disableHardwareAcceleration();
 }
+
+// A slow compositor must never leave the app invisible. If the first paint
+// takes too long, show the window with its solid background instead.
+const MAIN_WINDOW_SHOW_FALLBACK_MS = 4000;
 
 const DEFAULT_BREAK = {
   title: "Time for a break",
@@ -20,10 +58,163 @@ const DEFAULT_BREAK = {
 
 // One transparent overlay window per display, keyed by Electron display id.
 const overlayWindows = new Map();
+let mainWindow = null;
+let mainWindowReady = false;
 let pendingPayload = null;
 let hideTimer = null;
 let fadeTimer = null;
 let isShowing = false;
+
+// Store user data outside the installation directory so it remains writable
+// and survives app updates/uninstalls. The Settings panel can open this folder.
+const STORAGE_KEYS = new Set([
+  "promodoro:settings",
+  "promodoro:completed-sessions",
+  "promodoro:focus-sessions",
+  "promodoro:tasks",
+  "promodoro:task-tags",
+]);
+
+function getDataDir() {
+  return path.join(app.getPath("userData"), "data");
+}
+
+function ensureDataDir() {
+  fs.mkdirSync(getDataDir(), { recursive: true });
+}
+
+function storageFilePath(key) {
+  if (typeof key !== "string" || !STORAGE_KEYS.has(key)) {
+    throw new Error("Invalid storage key");
+  }
+  const fileName = `${key.replace(/^promodoro:/, "").replace(/-/g, "_")}.json`;
+  return path.join(getDataDir(), fileName);
+}
+
+ipcMain.handle("store:read", (_event, key) => {
+  ensureDataDir();
+  const filePath = storageFilePath(key);
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8");
+    if (!raw || raw.trim() === "") return null;
+    return JSON.parse(raw);
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+});
+
+ipcMain.handle("store:write", (_event, { key, value }) => {
+  ensureDataDir();
+  const filePath = storageFilePath(key);
+  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  fs.writeFileSync(temporaryPath, JSON.stringify(value, null, 2));
+  fs.renameSync(temporaryPath, filePath);
+  return true;
+});
+
+ipcMain.handle("store:delete", (_event, key) => {
+  ensureDataDir();
+  const filePath = storageFilePath(key);
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    // File may not exist; not an error.
+  }
+  return true;
+});
+
+ipcMain.handle("store:folder-path", () => getDataDir());
+ipcMain.handle("store:open-folder", async () => {
+  ensureDataDir();
+  return shell.openPath(getDataDir());
+});
+
+// Packaged pages are loaded from file://, so use IPC for in-app requests
+// instead of relying on a cross-origin request to the loopback HTTP server.
+ipcMain.handle("overlay:available", () => mainWindowReady);
+ipcMain.handle("overlay:show", (_event, payload) => {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return false;
+  }
+
+  showBreak(payload);
+  return true;
+});
+
+function createMainWindow() {
+  const window = new BrowserWindow({
+    width: 1200,
+    height: 840,
+    minWidth: 880,
+    minHeight: 600,
+    show: false,
+    backgroundColor: "#09090b",
+    title: "Pomodoro",
+    icon: path.join(__dirname, "assets", "icon.png"),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // The main window is a normal, interactive window. Only the break overlay
+  // is click-through, so make that explicit here.
+  window.setIgnoreMouseEvents(false);
+
+  let showFallback = setTimeout(() => {
+    showFallback = null;
+    if (!window.isDestroyed() && !window.isVisible()) window.show();
+  }, MAIN_WINDOW_SHOW_FALLBACK_MS);
+
+  window.once("ready-to-show", () => {
+    if (showFallback) {
+      clearTimeout(showFallback);
+      showFallback = null;
+    }
+    if (!window.isDestroyed()) window.show();
+  });
+
+  window.once("closed", () => {
+    if (showFallback) {
+      clearTimeout(showFallback);
+      showFallback = null;
+    }
+    if (mainWindow === window) mainWindow = null;
+  });
+
+  if (app.isPackaged) {
+    window.loadFile(path.join(__dirname, "..", "out", "index.html"));
+  } else {
+    let retries = 0;
+    window.webContents.on("did-fail-load", () => {
+      // The dev server can still be starting when Electron launches.
+      if (retries >= MAX_DEV_LOAD_RETRIES || window.isDestroyed()) return;
+      retries += 1;
+      setTimeout(() => {
+        if (!window.isDestroyed()) window.loadURL(DEV_URL).catch(() => {});
+      }, 1000);
+    });
+    window.loadURL(DEV_URL).catch(() => {});
+  }
+
+  return window;
+}
+
+function showMainWindow() {
+  if (!mainWindowReady) {
+    app.whenReady().then(showMainWindow);
+    return;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createMainWindow();
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+}
 
 function createOverlayWindow(display) {
   const window = new BrowserWindow({
@@ -56,16 +247,26 @@ function createOverlayWindow(display) {
     },
   });
 
-  const entry = { window, displayId: display.id, loaded: false };
+  const entry = {
+    window,
+    displayId: display.id,
+    loaded: false,
+    placementTimer: null,
+  };
   overlayWindows.set(display.id, entry);
 
   window.setMenuBarVisibility(false);
+  // The break overlay has no interactive controls, so the whole window passes
+  // clicks through to the app (or desktop) underneath. If controls are added
+  // later, toggle this off while the pointer is over the control and back on
+  // when it leaves.
   window.setIgnoreMouseEvents(true, { forward: true });
   window.setAlwaysOnTop(true, "screen-saver");
   window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
   window.webContents.on("did-finish-load", () => {
     entry.loaded = true;
+    window.setIgnoreMouseEvents(true, { forward: true });
     if (pendingPayload) {
       window.webContents.send("overlay:show", pendingPayload);
     }
@@ -74,6 +275,10 @@ function createOverlayWindow(display) {
   window.loadFile(path.join(__dirname, "overlay.html"));
 
   window.on("closed", () => {
+    if (entry.placementTimer) {
+      clearTimeout(entry.placementTimer);
+      entry.placementTimer = null;
+    }
     if (overlayWindows.get(display.id) === entry) {
       overlayWindows.delete(display.id);
     }
@@ -82,8 +287,47 @@ function createOverlayWindow(display) {
   return entry;
 }
 
+// Some Linux display setups report cloned/overlapping outputs as separate
+// displays. Creating a full-screen overlay for both puts two reminders on top
+// of each other. Keep one overlay for heavily overlapping display bounds, and
+// prefer the primary display when selecting which one to keep.
+function getDistinctDisplays() {
+  const primaryId = screen.getPrimaryDisplay().id;
+  const displays = screen
+    .getAllDisplays()
+    .sort((a, b) => Number(b.id === primaryId) - Number(a.id === primaryId));
+  const distinct = [];
+
+  for (const display of displays) {
+    const bounds = display.bounds;
+    const area = Math.max(0, bounds.width) * Math.max(0, bounds.height);
+    const overlapsExisting = distinct.some((existing) => {
+      const other = existing.bounds;
+      const intersectionWidth = Math.max(
+        0,
+        Math.min(bounds.x + bounds.width, other.x + other.width) -
+          Math.max(bounds.x, other.x),
+      );
+      const intersectionHeight = Math.max(
+        0,
+        Math.min(bounds.y + bounds.height, other.y + other.height) -
+          Math.max(bounds.y, other.y),
+      );
+      const intersectionArea = intersectionWidth * intersectionHeight;
+      const otherArea = Math.max(0, other.width) * Math.max(0, other.height);
+      const smallerArea = Math.min(area, otherArea);
+
+      return smallerArea > 0 && intersectionArea / smallerArea >= 0.75;
+    });
+
+    if (!overlapsExisting) distinct.push(display);
+  }
+
+  return distinct;
+}
+
 function syncDisplayWindows() {
-  const displays = screen.getAllDisplays();
+  const displays = getDistinctDisplays();
   const activeIds = new Set(displays.map((display) => display.id));
 
   for (const [id, entry] of overlayWindows) {
@@ -101,14 +345,27 @@ function syncDisplayWindows() {
   }
 }
 
-function recreateDisplayWindow(display) {
-  const entry = overlayWindows.get(display.id);
-  if (entry) {
-    if (!entry.window.isDestroyed()) entry.window.destroy();
-    overlayWindows.delete(display.id);
-  }
+function scheduleDisplayPlacement(entry) {
+  if (entry.placementTimer) clearTimeout(entry.placementTimer);
 
-  createOverlayWindow(display);
+  // X11 window managers can apply their initial placement asynchronously when
+  // a window is mapped. Re-apply the latest display bounds after that initial
+  // placement has settled, otherwise overlays for adjacent monitors can end
+  // up stacked on the primary display.
+  entry.placementTimer = setTimeout(() => {
+    entry.placementTimer = null;
+    if (entry.window.isDestroyed() || !entry.window.isVisible()) return;
+
+    const display = getDistinctDisplays().find(
+      (candidate) => candidate.id === entry.displayId,
+    );
+    if (!display) return;
+
+    entry.window.setBounds(display.bounds, false);
+    console.log(
+      `[break-overlay] settled display ${display.id} -> bounds ${JSON.stringify(display.bounds)} window ${JSON.stringify(entry.window.getBounds())}`,
+    );
+  }, 120);
 }
 
 function presentOnDisplay(display, message) {
@@ -116,7 +373,15 @@ function presentOnDisplay(display, message) {
   if (!entry || entry.window.isDestroyed()) return;
 
   entry.window.setSkipTaskbar(true);
+  // Keep the overlay from swallowing clicks when it is shown again.
+  entry.window.setIgnoreMouseEvents(true, { forward: true });
+  // Apply the target geometry before mapping and again afterward. The second
+  // immediate call handles window managers that adjust geometry during show;
+  // the delayed call below handles managers that do so asynchronously.
+  entry.window.setBounds(display.bounds, false);
   entry.window.showInactive();
+  entry.window.setBounds(display.bounds, false);
+  scheduleDisplayPlacement(entry);
   entry.window.flashFrame(false);
   console.log(
     `[break-overlay] display ${display.id} -> bounds ${JSON.stringify(display.bounds)} window ${JSON.stringify(entry.window.getBounds())}`,
@@ -155,7 +420,7 @@ function showBreak(payload = {}) {
   isShowing = true;
   pendingPayload = message;
 
-  for (const display of screen.getAllDisplays()) {
+  for (const display of getDistinctDisplays()) {
     presentOnDisplay(display, message);
   }
 
@@ -278,34 +543,56 @@ server.on("error", (error) => {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
-    showBreak(DEFAULT_BREAK);
-  });
+  // Reopening the app should bring its main window forward, not unexpectedly
+  // trigger a full-screen break overlay on every connected display.
+  app.on("second-instance", showMainWindow);
 
   app.whenReady().then(() => {
-    syncDisplayWindows();
+    mainWindow = createMainWindow();
+    mainWindowReady = true;
+    // Break overlays are created on demand by showBreak(). Loading one
+    // transparent window per display at boot delays the first paint for no
+    // benefit when no break is showing.
     server.listen(OVERLAY_PORT, "127.0.0.1");
 
-    screen.on("display-added", (_event, display) => {
+    screen.on("display-added", () => {
+      if (!isShowing || !pendingPayload) return;
       syncDisplayWindows();
-      if (isShowing && pendingPayload) {
-        presentOnDisplay(display, pendingPayload);
+      for (const activeDisplay of getDistinctDisplays()) {
+        presentOnDisplay(activeDisplay, pendingPayload);
       }
     });
 
     screen.on("display-removed", () => {
-      syncDisplayWindows();
+      if (isShowing || overlayWindows.size > 0) syncDisplayWindows();
     });
 
-    screen.on("display-metrics-changed", (_event, display) => {
-      recreateDisplayWindow(display);
-      if (isShowing && pendingPayload) {
-        presentOnDisplay(display, pendingPayload);
+    screen.on("display-metrics-changed", () => {
+      // Updating a display while an overlay is up must not destroy/recreate
+      // its window: that can generate another metrics event on some Linux
+      // compositors and create an unbounded present/recreate loop.
+      if (!isShowing || !pendingPayload) return;
+
+      syncDisplayWindows();
+      const activeIds = new Set(getDistinctDisplays().map((item) => item.id));
+      for (const [id, entry] of overlayWindows) {
+        if (!activeIds.has(id) && !entry.window.isDestroyed()) {
+          entry.window.hide();
+        }
+      }
+      for (const activeDisplay of getDistinctDisplays()) {
+        const entry = overlayWindows.get(activeDisplay.id);
+        if (!entry || entry.window.isDestroyed()) continue;
+        entry.window.setBounds(activeDisplay.bounds, false);
+        scheduleDisplayPlacement(entry);
+        if (!entry.window.isVisible()) {
+          presentOnDisplay(activeDisplay, pendingPayload);
+        }
       }
     });
 
     app.on("activate", () => {
-      syncDisplayWindows();
+      showMainWindow();
     });
   });
 

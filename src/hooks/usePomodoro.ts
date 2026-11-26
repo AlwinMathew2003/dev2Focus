@@ -156,7 +156,7 @@ export function usePomodoro() {
     deadlineRef.current = null;
 
     if (currentSettings.soundEnabled) {
-      playChime();
+      playChime(currentSettings.customTuneDataUrl);
     }
 
     if (currentMode === "focus") {

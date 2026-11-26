@@ -1,7 +1,21 @@
 let audioContext: AudioContext | null = null;
+let customAudio: HTMLAudioElement | null = null;
 
-export function playChime(): void {
+export function playChime(customTuneDataUrl = ""): void {
   if (typeof window === "undefined") return;
+
+  if (customTuneDataUrl) {
+    try {
+      customAudio ??= new Audio();
+      customAudio.pause();
+      customAudio.src = customTuneDataUrl;
+      customAudio.currentTime = 0;
+      void customAudio.play().catch(() => undefined);
+    } catch {
+      return;
+    }
+    return;
+  }
 
   const AudioContextClass =
     window.AudioContext ??

@@ -1,16 +1,37 @@
 "use client";
 
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { readRecord, updateRecord } from "@/lib/indexedDb";
+import { readRecord as readIndexedRecord, updateRecord } from "@/lib/indexedDb";
+import {
+  readRecord as readStoredRecord,
+  writeRecord as writeStoredRecord,
+} from "@/lib/desktop-storage";
 
 type Listener = () => void;
+
+type DesktopWindow = Window & {
+  desktopApp?: { isElectron?: boolean };
+};
 
 const listenersByKey = new Map<string, Set<Listener>>();
 const cache = new Map<string, unknown>();
 const revisions = new Map<string, number>();
 let broadcastChannel: BroadcastChannel | null = null;
 
+// Electron loads the exported app from file://. IndexedDB is unreliable there
+// and opening it adds async work to every mount, so localStorage is the source
+// of truth for the synchronous first render in the desktop app, while the
+// dedicated data folder on disk (see electron/main.js store:* handlers) keeps
+// the durable copy. The web build keeps using IndexedDB.
+function isDesktopApp() {
+  if (typeof window === "undefined") return false;
+
+  return (window as DesktopWindow).desktopApp?.isElectron === true;
+}
+
 function readLegacyValue<T>(key: string, fallback: T): T {
+  if (typeof window === "undefined") return fallback;
+
   try {
     const raw = window.localStorage.getItem(key);
     return raw === null ? fallback : (JSON.parse(raw) as T);
@@ -20,6 +41,8 @@ function readLegacyValue<T>(key: string, fallback: T): T {
 }
 
 function writeLegacyValue<T>(key: string, value: T) {
+  if (typeof window === "undefined") return;
+
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
@@ -47,12 +70,12 @@ function subscribe(key: string, listener: Listener) {
   }
   listeners.add(listener);
 
-  if (typeof BroadcastChannel !== "undefined") {
+  if (!isDesktopApp() && typeof BroadcastChannel !== "undefined") {
     broadcastChannel ??= new BroadcastChannel("promodoro-db-updates");
     broadcastChannel.onmessage = (event: MessageEvent<{ key?: string }>) => {
       const changedKey = event.data?.key;
       if (!changedKey) return;
-      void readRecord(changedKey).then((value) => {
+      void readIndexedRecord(changedKey).then((value) => {
         if (value === undefined) return;
         cache.set(changedKey, value);
         notify(changedKey);
@@ -86,9 +109,29 @@ export function usePersistentState<T>(key: string, initialValue: T) {
   );
 
   useEffect(() => {
+    if (isDesktopApp()) {
+      // The folder is the desktop source of truth. If no file exists yet,
+      // migrate the prior localStorage value (or the default) into it.
+      const revisionAtStart = revisions.get(key) ?? 0;
+      void readStoredRecord<T>(key).then(async (storedValue) => {
+        if ((revisions.get(key) ?? 0) !== revisionAtStart) return;
+        if (storedValue !== undefined) {
+          cache.set(key, storedValue);
+          writeLegacyValue(key, storedValue);
+        } else {
+          const legacyValue = readLegacyValue(key, initialValue);
+          cache.set(key, legacyValue);
+          await writeStoredRecord(key, legacyValue);
+          if ((revisions.get(key) ?? 0) !== revisionAtStart) return;
+        }
+        notify(key);
+      }).catch(() => undefined);
+      return;
+    }
+
     const revisionAtStart = revisions.get(key) ?? 0;
 
-    void readRecord<T>(key).then(async (storedValue) => {
+    void readIndexedRecord<T>(key).then(async (storedValue) => {
       if ((revisions.get(key) ?? 0) !== revisionAtStart) return;
 
       if (storedValue === undefined) {
@@ -117,6 +160,15 @@ export function usePersistentState<T>(key: string, initialValue: T) {
       revisions.set(key, (revisions.get(key) ?? 0) + 1);
       cache.set(key, resolved);
       notify(key);
+
+      if (isDesktopApp()) {
+        writeLegacyValue(key, resolved);
+        void writeStoredRecord(key, resolved).catch((error: unknown) => {
+          console.error("Could not save Pomodoro data to the desktop folder.", error);
+        });
+        return;
+      }
+
       void updateRecord(key, resolved)
         .then(() => broadcastChannel?.postMessage({ key }))
         .catch(() => writeLegacyValue(key, resolved));
