@@ -1,5 +1,5 @@
 const RELEASE_DOWNLOAD_URL =
-  "https://github.com/AlwinMathew2003/do_it_now_promodoro_timer/releases/latest/download/v0.1.0";
+  "https://github.com/AlwinMathew2003/do_it_now_promodoro_timer/releases/latest/download";
 
 const platforms = [
   {
