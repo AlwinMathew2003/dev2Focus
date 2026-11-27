@@ -12,9 +12,9 @@
     "overlay": "node electron/launch.js",
     "build": "next build",
     "dist": "next build && electron-builder",
-    "dist:linux": "next build && electron-builder --linux AppImage",
-    "dist:win": "next build && electron-builder --win nsis",
-    "dist:mac": "next build && electron-builder --mac dmg --x64 --arm64",
+    "dist:linux": "next build && electron-builder --linux AppImage --publish never",
+    "dist:win": "next build && electron-builder --win --publish never",
+    "dist:mac": "next build && electron-builder --mac --publish never",
     "start": "next start",
     "lint": "eslint"
   },
