@@ -1,6 +1,6 @@
 {
   "name": "promodoro_timer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "A calm Pomodoro focus timer with always-on-top desktop break reminders.",
   "author": "Pomodoro Timer",
@@ -14,7 +14,7 @@
     "dist": "next build && electron-builder",
     "dist:linux": "next build && electron-builder --linux AppImage --publish never",
     "dist:win": "next build && electron-builder --win --publish never",
-    "dist:mac": "next build && electron-builder --mac --publish never",
+    "dist:mac": "next build && electron-builder --mac --x64 --arm64 --publish never",
     "start": "next start",
     "lint": "eslint"
   },
