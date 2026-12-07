@@ -62,16 +62,42 @@ export const DEFAULT_TASK_TAG_META_WITH_IDS: TaskTagMeta[] = Object.entries(
   TASK_TAG_META,
 ).map(([id, meta]) => ({ id, ...meta }));
 
+export function builtInTaskTagMeta(
+  id: string,
+): Omit<TaskTagMeta, "id"> | undefined {
+  return Object.prototype.hasOwnProperty.call(TASK_TAG_META, id)
+    ? TASK_TAG_META[id]
+    : undefined;
+}
+
 export function taskTagMeta(id: string, tags: readonly TaskTagMeta[]): TaskTagMeta {
-  return (
-    tags.find((tag) => tag.id === id) ?? {
-      id,
-      label: id,
-      dot: "bg-zinc-400",
-      badge: "border-zinc-400/25 bg-zinc-400/10 text-zinc-300",
-      bar: "bg-zinc-400",
-    }
+  const normalizedId =
+    typeof id === "string" && id.trim() ? id.trim() : "general";
+  const list = Array.isArray(tags) ? tags : [];
+  const found = list.find(
+    (tag) => tag && typeof tag.id === "string" && tag.id === normalizedId,
   );
+  const base = builtInTaskTagMeta(normalizedId) ?? TASK_TAG_META.general;
+
+  if (found) {
+    return {
+      id: normalizedId,
+      label:
+        typeof found.label === "string" && found.label.trim()
+          ? found.label
+          : normalizedId,
+      dot: typeof found.dot === "string" && found.dot ? found.dot : base.dot,
+      badge:
+        typeof found.badge === "string" && found.badge
+          ? found.badge
+          : base.badge,
+      bar: typeof found.bar === "string" && found.bar ? found.bar : base.bar,
+    };
+  }
+
+  // Unknown or deleted tag ids still render as a valid "General" tag instead
+  // of leaving `.label` on undefined and crashing the React tree.
+  return { id: normalizedId, ...base };
 }
 
 export interface FocusSession {
@@ -100,9 +126,15 @@ export function isTaskTag(value: unknown): value is TaskTag {
 }
 
 export function sessionTitle(session: FocusSession): string {
-  const task = session.task.trim();
+  const task = typeof session?.task === "string" ? session.task.trim() : "";
   if (task) return task;
-  return `${TASK_TAG_META[session.tag].label} session`;
+
+  const tagId =
+    typeof session?.tag === "string" && session.tag.trim()
+      ? session.tag
+      : "general";
+  const label = builtInTaskTagMeta(tagId)?.label ?? "General";
+  return `${label} session`;
 }
 
 export function startOfDay(input: Date | number): Date {
@@ -161,18 +193,28 @@ export interface FocusSummary {
 }
 
 export function summarizeSessions(sessions: FocusSession[]): FocusSummary {
-  const byTag = Object.fromEntries(
-    TASK_TAGS.map((tag) => [tag, 0]),
-  ) as Record<TaskTag, number>;
+  const byTag = Object.create(null) as Record<TaskTag, number>;
+  for (const tag of TASK_TAGS) byTag[tag] = 0;
 
   let totalMs = 0;
   for (const session of sessions) {
-    totalMs += session.durationMs;
-    byTag[session.tag] += session.durationMs;
+    const durationMs =
+      typeof session?.durationMs === "number" &&
+      Number.isFinite(session.durationMs) &&
+      session.durationMs > 0
+        ? session.durationMs
+        : 0;
+    const tag =
+      typeof session?.tag === "string" && session.tag.trim()
+        ? session.tag
+        : "general";
+
+    totalMs += durationMs;
+    byTag[tag] = (byTag[tag] ?? 0) + durationMs;
   }
 
   let topTag: TaskTag | null = null;
-  for (const tag of TASK_TAGS) {
+  for (const tag of Object.keys(byTag)) {
     if (byTag[tag] > 0 && (topTag === null || byTag[tag] > byTag[topTag])) {
       topTag = tag;
     }
@@ -180,7 +222,7 @@ export function summarizeSessions(sessions: FocusSession[]): FocusSummary {
 
   return {
     totalMs,
-    sessionCount: sessions.length,
+    sessionCount: Array.isArray(sessions) ? sessions.length : 0,
     byTag,
     topTag,
   };

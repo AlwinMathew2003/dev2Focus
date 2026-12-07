@@ -129,7 +129,7 @@ export function TaskInput({
         <span className="text-[10px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Tag</span>
         <span className="flex items-center gap-1.5 text-[11px] text-zinc-400">
           <span className={`h-1.5 w-1.5 rounded-full ${activeMeta.dot}`} />
-          {activeMeta.label}
+          {activeMeta.label || activeMeta.id}
         </span>
       </div>
       <div role="group" aria-label="Task tag" className="mt-2 flex flex-wrap gap-1.5">
@@ -145,7 +145,7 @@ export function TaskInput({
               className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition ${active ? "border-white/25 bg-white/10 text-white" : "border-white/10 text-zinc-400 hover:border-white/20 hover:bg-white/5 hover:text-zinc-200"}`}
             >
               <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-              {meta.label}
+              {meta.label || meta.id}
             </button>
           );
         })}
@@ -192,7 +192,7 @@ export function TaskInput({
                     >
                       {taskTags.map((taskTag) => (
                         <option key={taskTag.id} value={taskTag.id}>
-                          {taskTag.label}
+                          {taskTag.label || taskTag.id}
                         </option>
                       ))}
                     </select>
@@ -222,7 +222,7 @@ export function TaskInput({
                     </span>
                     <span className="mt-0.5 flex items-center gap-1 text-[9px] text-zinc-500">
                       <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                      {meta.label}
+                      {meta.label || meta.id}
                     </span>
                   </button>
                 )}

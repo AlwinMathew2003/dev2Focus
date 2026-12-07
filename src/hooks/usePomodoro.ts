@@ -15,6 +15,14 @@ import {
   showBreakOverlay,
 } from "@/lib/breakOverlay";
 import {
+  cancelTimerCompletion,
+  onPowerResume,
+  onPowerSuspend,
+  onTimerComplete,
+  scheduleTimerCompletion,
+  setTimerPowerActive,
+} from "@/lib/systemTimer";
+import {
   type FocusSession,
   type TaskTag,
 } from "@/lib/sessions";
@@ -22,6 +30,10 @@ import { usePersistentState } from "./usePersistentState";
 
 const EMPTY_SESSIONS: FocusSession[] = [];
 const MAX_STORED_SESSIONS = 5000;
+
+function createTimerToken(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 interface ActiveFocusSession {
   startedAt: number;
@@ -61,6 +73,9 @@ export function usePomodoro() {
 
   const deadlineRef = useRef<number | null>(null);
   const tickerRef = useRef<number | null>(null);
+  const timerTokenRef = useRef<string | null>(null);
+  const finishingRef = useRef(false);
+  const suspendAtRef = useRef<number | null>(null);
   const remainingRef = useRef(remainingMs);
   const settingsRef = useRef(settings);
   const modeRef = useRef(mode);
@@ -137,10 +152,12 @@ export function usePomodoro() {
 
       if (autoStart) {
         if (nextMode === "focus") beginFocusSession();
+        timerTokenRef.current = createTimerToken();
         deadlineRef.current = Date.now() + nextDuration;
         statusRef.current = "running";
         setStatus("running");
       } else {
+        timerTokenRef.current = null;
         deadlineRef.current = null;
         statusRef.current = "idle";
         setStatus("idle");
@@ -149,63 +166,90 @@ export function usePomodoro() {
     [beginFocusSession],
   );
 
-  const finishSession = useCallback(() => {
-    const currentMode = modeRef.current;
-    const currentSettings = settingsRef.current;
+  const finishSession = useCallback((completedAt?: number) => {
+    if (finishingRef.current || statusRef.current !== "running") return;
 
-    deadlineRef.current = null;
+    finishingRef.current = true;
+    try {
+      const currentMode = modeRef.current;
+      const currentSettings = settingsRef.current;
+      const scheduledEnd = deadlineRef.current;
+      const endedAt =
+        typeof completedAt === "number" && Number.isFinite(completedAt)
+          ? Math.min(completedAt, Date.now())
+          : scheduledEnd !== null
+            ? Math.min(Date.now(), scheduledEnd)
+            : Date.now();
 
-    if (currentSettings.soundEnabled) {
-      playChime(currentSettings.customTuneDataUrl);
-    }
+      const finishedToken = timerTokenRef.current;
+      timerTokenRef.current = null;
+      deadlineRef.current = null;
+      void cancelTimerCompletion(finishedToken ?? undefined);
+      void setTimerPowerActive(false);
 
-    if (currentMode === "focus") {
-      const endedAt = Date.now();
-      const active = activeSessionRef.current;
-      const elapsedMs = active
-        ? active.elapsedMs + (active.runStartedAt ? endedAt - active.runStartedAt : 0)
-        : durationMs(currentSettings, "focus");
-      const duration = elapsedMs > 0
-        ? elapsedMs
-        : active?.plannedMs ?? durationMs(currentSettings, "focus");
-      const session: FocusSession = {
-        id: `${endedAt}-${Math.random().toString(36).slice(2, 10)}`,
-        startedAt: active?.startedAt ?? endedAt - duration,
-        endedAt,
-        durationMs: duration,
-        task: active?.task ?? taskRef.current.trim(),
-        tag: active?.tag ?? tagRef.current,
-      };
-
-      activeSessionRef.current = null;
-      setSessions((current) =>
-        [...current, session].slice(-MAX_STORED_SESSIONS),
-      );
-      setCompletedSessions((count) => count + 1);
-
-      const nextCycle = cycleRef.current + 1;
-      const longBreakDue =
-        nextCycle >= Math.max(1, currentSettings.sessionsBeforeLongBreak);
-
-      if (longBreakDue) {
-        cycleRef.current = 0;
-        setCycleCount(0);
-      } else {
-        cycleRef.current = nextCycle;
-        setCycleCount(nextCycle);
+      if (currentSettings.soundEnabled) {
+        playChime(currentSettings.customTuneDataUrl);
       }
 
-      const breakMode: Mode = longBreakDue ? "longBreak" : "shortBreak";
+      if (currentMode === "focus") {
+        const active = activeSessionRef.current;
+        const plannedMs = active?.plannedMs ?? durationMs(currentSettings, "focus");
+        const elapsedMs = active
+          ? active.elapsedMs +
+            (active.runStartedAt ? endedAt - active.runStartedAt : 0)
+          : plannedMs;
+        // Never let a sleep gap inflate a completed pomodoro beyond its plan.
+        const duration = Math.max(
+          1,
+          Math.min(elapsedMs > 0 ? elapsedMs : plannedMs, plannedMs),
+        );
+        const session: FocusSession = {
+          id: `${endedAt}-${Math.random().toString(36).slice(2, 10)}`,
+          startedAt: active?.startedAt ?? endedAt - duration,
+          endedAt,
+          durationMs: duration,
+          task:
+            active?.task ??
+            (typeof taskRef.current === "string"
+              ? taskRef.current.trim()
+              : ""),
+          tag: active?.tag ?? tagRef.current,
+        };
 
-      if (currentSettings.desktopReminders) {
-        void showBreakOverlay(breakOverlayPayload(breakMode));
+        activeSessionRef.current = null;
+        setSessions((current) =>
+          [...(Array.isArray(current) ? current : []), session].slice(
+            -MAX_STORED_SESSIONS,
+          ),
+        );
+        setCompletedSessions((count) => count + 1);
+
+        const nextCycle = cycleRef.current + 1;
+        const longBreakDue =
+          nextCycle >= Math.max(1, currentSettings.sessionsBeforeLongBreak);
+
+        if (longBreakDue) {
+          cycleRef.current = 0;
+          setCycleCount(0);
+        } else {
+          cycleRef.current = nextCycle;
+          setCycleCount(nextCycle);
+        }
+
+        const breakMode: Mode = longBreakDue ? "longBreak" : "shortBreak";
+
+        if (currentSettings.desktopReminders) {
+          void showBreakOverlay(breakOverlayPayload(breakMode));
+        }
+
+        switchMode(breakMode, currentSettings.autoStartBreaks);
+        return;
       }
 
-      switchMode(breakMode, currentSettings.autoStartBreaks);
-      return;
+      switchMode("focus", currentSettings.autoStartFocus);
+    } finally {
+      finishingRef.current = false;
     }
-
-    switchMode("focus", currentSettings.autoStartFocus);
   }, [setCompletedSessions, setSessions, switchMode]);
 
   useEffect(() => {
@@ -231,6 +275,84 @@ export function usePomodoro() {
     return clearTicker;
   }, [status, clearTicker, finishSession]);
 
+  // Keep the OS awake for as long as a session is running, and mirror the
+  // deadline in the main process so IPC can wake the renderer even when the
+  // display is off or the page is backgrounded.
+  useEffect(() => {
+    if (status !== "running") {
+      void setTimerPowerActive(false);
+      void cancelTimerCompletion(timerTokenRef.current ?? undefined);
+      return;
+    }
+
+    void setTimerPowerActive(true);
+    const token = timerTokenRef.current;
+    const deadline = deadlineRef.current;
+    if (token && deadline !== null) {
+      void scheduleTimerCompletion({ token, deadline });
+    }
+  }, [status, mode]);
+
+  useEffect(() => {
+    return () => {
+      void setTimerPowerActive(false);
+      void cancelTimerCompletion(timerTokenRef.current ?? undefined);
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsubscribeComplete = onTimerComplete((payload) => {
+      const token =
+        payload && typeof payload.token === "string" ? payload.token : null;
+      if (!token || token !== timerTokenRef.current) return;
+      if (statusRef.current !== "running") return;
+
+      const deadline = deadlineRef.current;
+      const now = Date.now();
+      if (deadline !== null && now < deadline - 100) {
+        // A clipped main-process timeout fired early; re-arm for the rest.
+        void scheduleTimerCompletion({ token, deadline });
+        return;
+      }
+
+      setRemainingMs(0);
+      finishSession(
+        typeof payload?.deadline === "number" ? payload.deadline : undefined,
+      );
+    });
+
+    const unsubscribeResume = onPowerResume(() => {
+      const deadline = deadlineRef.current;
+      if (statusRef.current !== "running" || deadline === null) return;
+
+      suspendAtRef.current = null;
+      const now = Date.now();
+
+      if (now >= deadline) {
+        setRemainingMs(0);
+        finishSession(deadline);
+        return;
+      }
+
+      const left = deadline - now;
+      remainingRef.current = left;
+      setRemainingMs(left);
+
+      const token = timerTokenRef.current;
+      if (token) void scheduleTimerCompletion({ token, deadline });
+    });
+
+    const unsubscribeSuspend = onPowerSuspend(() => {
+      suspendAtRef.current = Date.now();
+    });
+
+    return () => {
+      unsubscribeComplete();
+      unsubscribeResume();
+      unsubscribeSuspend();
+    };
+  }, [finishSession]);
+
   const start = useCallback(() => {
     if (statusRef.current === "running") return;
     if (modeRef.current === "focus") {
@@ -246,6 +368,7 @@ export function usePomodoro() {
         : remainingRef.current;
 
     remainingRef.current = nextRemaining;
+    timerTokenRef.current = createTimerToken();
     deadlineRef.current = Date.now() + nextRemaining;
     setRemainingMs(nextRemaining);
     statusRef.current = "running";
@@ -268,7 +391,11 @@ export function usePomodoro() {
       setRemainingMs(left);
     }
 
+    const token = timerTokenRef.current;
+    timerTokenRef.current = null;
     deadlineRef.current = null;
+    void cancelTimerCompletion(token ?? undefined);
+    void setTimerPowerActive(false);
     statusRef.current = "paused";
     setStatus("paused");
   }, []);
@@ -276,7 +403,11 @@ export function usePomodoro() {
   const reset = useCallback(() => {
     activeSessionRef.current = null;
     const full = durationMs(settingsRef.current, modeRef.current);
+    const token = timerTokenRef.current;
+    timerTokenRef.current = null;
     deadlineRef.current = null;
+    void cancelTimerCompletion(token ?? undefined);
+    void setTimerPowerActive(false);
     remainingRef.current = full;
     setRemainingMs(full);
     statusRef.current = "idle";

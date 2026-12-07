@@ -81,7 +81,7 @@ export function RecentSessions({ sessions, onUpdate, onDelete }: RecentSessionsP
                       >
                         {taskTags.map((taskTag) => (
                           <option key={taskTag.id} value={taskTag.id}>
-                            {taskTag.label}
+                            {taskTag.label || taskTag.id}
                           </option>
                         ))}
                       </select>

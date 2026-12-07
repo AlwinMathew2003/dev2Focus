@@ -1,4 +1,5 @@
 import { PomodoroTimer } from "@/components/PomodoroTimer";
+import { AppErrorBoundary } from "@/components/AppErrorBoundary";
 import { DesktopDownloads } from "@/components/DesktopDownloads";
 import { WebBanner } from "@/components/WebBanner";
 
@@ -11,7 +12,9 @@ export default function Home() {
       />
       <div className="pointer-events-auto relative z-10 flex w-full max-w-6xl flex-1 flex-col">
         <WebBanner />
-        <PomodoroTimer />
+        <AppErrorBoundary>
+          <PomodoroTimer />
+        </AppErrorBoundary>
         <DesktopDownloads />
       </div>
     </main>

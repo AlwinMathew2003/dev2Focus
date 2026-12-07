@@ -23,7 +23,7 @@ export function Controls({
   onSkip,
 }: ControlsProps) {
   const isRunning = status === "running";
-  const meta = MODE_META[mode];
+  const meta = MODE_META[mode] ?? MODE_META.focus;
 
   return (
     <div className="relative flex flex-col items-center gap-3">

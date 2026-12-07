@@ -42,3 +42,33 @@ contextBridge.exposeInMainWorld("breakOverlay", {
     return () => ipcRenderer.removeListener("overlay:hide", listener);
   },
 });
+
+// Timer power management and completion events live in the main process so a
+// sleeping display, hidden window, or throttled renderer cannot stop the
+// countdown before the completion sound plays.
+contextBridge.exposeInMainWorld("timerControl", {
+  setActive(active) {
+    return ipcRenderer.invoke("timer:set-active", active);
+  },
+  schedule(payload) {
+    return ipcRenderer.invoke("timer:schedule", payload);
+  },
+  cancel(token) {
+    return ipcRenderer.invoke("timer:cancel", token);
+  },
+  onComplete(callback) {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("timer:complete", listener);
+    return () => ipcRenderer.removeListener("timer:complete", listener);
+  },
+  onResume(callback) {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("power:resume", listener);
+    return () => ipcRenderer.removeListener("power:resume", listener);
+  },
+  onSuspend(callback) {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("power:suspend", listener);
+    return () => ipcRenderer.removeListener("power:suspend", listener);
+  },
+});

@@ -6,6 +6,7 @@ import {
   readRecord as readStoredRecord,
   writeRecord as writeStoredRecord,
 } from "@/lib/desktop-storage";
+import { sanitizeStoredValue } from "@/lib/storageValidation";
 
 type Listener = () => void;
 
@@ -52,7 +53,12 @@ function writeLegacyValue<T>(key: string, value: T) {
 
 function readSnapshot<T>(key: string, fallback: T): T {
   if (!cache.has(key)) {
-    cache.set(key, readLegacyValue(key, fallback));
+    const seed = sanitizeStoredValue(
+      key,
+      readLegacyValue<unknown>(key, fallback),
+      fallback,
+    );
+    cache.set(key, seed);
   }
 
   return cache.get(key) as T;
@@ -77,7 +83,10 @@ function subscribe(key: string, listener: Listener) {
       if (!changedKey) return;
       void readIndexedRecord(changedKey).then((value) => {
         if (value === undefined) return;
-        cache.set(changedKey, value);
+        cache.set(
+          changedKey,
+          sanitizeStoredValue(changedKey, value, cache.get(changedKey)),
+        );
         notify(changedKey);
       }).catch(() => undefined);
     };
@@ -116,10 +125,15 @@ export function usePersistentState<T>(key: string, initialValue: T) {
       void readStoredRecord<T>(key).then(async (storedValue) => {
         if ((revisions.get(key) ?? 0) !== revisionAtStart) return;
         if (storedValue !== undefined) {
-          cache.set(key, storedValue);
-          writeLegacyValue(key, storedValue);
+          const sanitized = sanitizeStoredValue(key, storedValue, initialValue);
+          cache.set(key, sanitized);
+          writeLegacyValue(key, sanitized);
         } else {
-          const legacyValue = readLegacyValue(key, initialValue);
+          const legacyValue = sanitizeStoredValue(
+            key,
+            readLegacyValue<unknown>(key, initialValue),
+            initialValue,
+          );
           cache.set(key, legacyValue);
           await writeStoredRecord(key, legacyValue);
           if ((revisions.get(key) ?? 0) !== revisionAtStart) return;
@@ -136,12 +150,19 @@ export function usePersistentState<T>(key: string, initialValue: T) {
 
       if (storedValue === undefined) {
         // Migrate existing data once, then use IndexedDB as the source of truth.
-        const legacyValue = readLegacyValue(key, initialValue);
+        const legacyValue = sanitizeStoredValue(
+          key,
+          readLegacyValue<unknown>(key, initialValue),
+          initialValue,
+        );
         await updateRecord(key, legacyValue);
         if ((revisions.get(key) ?? 0) !== revisionAtStart) return;
         cache.set(key, legacyValue);
       } else {
-        cache.set(key, storedValue);
+        cache.set(
+          key,
+          sanitizeStoredValue(key, storedValue, initialValue),
+        );
       }
       notify(key);
     }).catch(() => {
@@ -156,22 +177,23 @@ export function usePersistentState<T>(key: string, initialValue: T) {
         typeof next === "function"
           ? (next as (current: T) => T)(current)
           : next;
+      const sanitized = sanitizeStoredValue(key, resolved, initialValue);
 
       revisions.set(key, (revisions.get(key) ?? 0) + 1);
-      cache.set(key, resolved);
+      cache.set(key, sanitized);
       notify(key);
 
       if (isDesktopApp()) {
-        writeLegacyValue(key, resolved);
-        void writeStoredRecord(key, resolved).catch((error: unknown) => {
+        writeLegacyValue(key, sanitized);
+        void writeStoredRecord(key, sanitized).catch((error: unknown) => {
           console.error("Could not save Pomodoro data to the desktop folder.", error);
         });
         return;
       }
 
-      void updateRecord(key, resolved)
+      void updateRecord(key, sanitized)
         .then(() => broadcastChannel?.postMessage({ key }))
-        .catch(() => writeLegacyValue(key, resolved));
+        .catch(() => writeLegacyValue(key, sanitized));
     },
     [key, initialValue],
   );

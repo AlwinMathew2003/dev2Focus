@@ -1,4 +1,12 @@
-const { app, BrowserWindow, screen, ipcMain, shell } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  screen,
+  ipcMain,
+  shell,
+  powerMonitor,
+  powerSaveBlocker,
+} = require("electron");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -10,6 +18,75 @@ const OVERLAY_DURATION_MS = 11000;
 const MAX_BODY_BYTES = 16 * 1024;
 const DEV_URL = "http://localhost:3000";
 const MAX_DEV_LOAD_RETRIES = 30;
+const MAX_TIMEOUT_MS = 2_147_000_000;
+
+const DEFAULT_SETTINGS = {
+  focusMinutes: 25,
+  shortBreakMinutes: 5,
+  longBreakMinutes: 15,
+  sessionsBeforeLongBreak: 4,
+  autoStartBreaks: true,
+  autoStartFocus: false,
+  soundEnabled: true,
+  customTuneDataUrl: "",
+  customTuneName: "",
+  desktopReminders: true,
+};
+
+const DEFAULT_TASK_TAGS = [
+  {
+    id: "general",
+    label: "General",
+    dot: "bg-zinc-400",
+    badge: "border-zinc-400/25 bg-zinc-400/10 text-zinc-300",
+    bar: "bg-zinc-400",
+  },
+  {
+    id: "study",
+    label: "Study",
+    dot: "bg-sky-400",
+    badge: "border-sky-400/25 bg-sky-400/10 text-sky-300",
+    bar: "bg-sky-400",
+  },
+  {
+    id: "work",
+    label: "Work",
+    dot: "bg-amber-400",
+    badge: "border-amber-400/25 bg-amber-400/10 text-amber-300",
+    bar: "bg-amber-400",
+  },
+  {
+    id: "personal",
+    label: "Personal",
+    dot: "bg-emerald-400",
+    badge: "border-emerald-400/25 bg-emerald-400/10 text-emerald-300",
+    bar: "bg-emerald-400",
+  },
+  {
+    id: "health",
+    label: "Health",
+    dot: "bg-rose-400",
+    badge: "border-rose-400/25 bg-rose-400/10 text-rose-300",
+    bar: "bg-rose-400",
+  },
+  {
+    id: "creative",
+    label: "Creative",
+    dot: "bg-violet-400",
+    badge: "border-violet-400/25 bg-violet-400/10 text-violet-300",
+    bar: "bg-violet-400",
+  },
+];
+
+// Defaults are also used to repair truncated or schema-invalid data files, so
+// a single bad write can never put the renderer into a permanent crash loop.
+const STORAGE_DEFAULTS = {
+  "promodoro:settings": DEFAULT_SETTINGS,
+  "promodoro:completed-sessions": 0,
+  "promodoro:focus-sessions": [],
+  "promodoro:tasks": [],
+  "promodoro:task-tags": DEFAULT_TASK_TAGS,
+};
 
 const isLinux = process.platform === "linux";
 
@@ -64,6 +141,11 @@ let pendingPayload = null;
 let hideTimer = null;
 let fadeTimer = null;
 let isShowing = false;
+let powerSaveBlockerId = null;
+let mainTimerTimeout = null;
+let activeTimerToken = null;
+let activeTimerDeadline = null;
+let rendererCrashRecoveries = 0;
 
 // Store user data outside the installation directory so it remains writable
 // and survives app updates/uninstalls. The Settings panel can open this folder.
@@ -91,25 +173,268 @@ function storageFilePath(key) {
   return path.join(getDataDir(), fileName);
 }
 
+function isRecord(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function asText(value, fallback = "") {
+  return typeof value === "string" ? value : fallback;
+}
+
+function asFiniteNumber(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function asBoolean(value, fallback) {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function clampNumber(value, fallback, min, max) {
+  const number = asFiniteNumber(value, fallback);
+  return Math.min(max, Math.max(min, Math.round(number)));
+}
+
+function cloneRecord(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => (isRecord(item) ? { ...item } : item));
+  }
+  return isRecord(value) ? { ...value } : value;
+}
+
+function sanitizeSettings(value) {
+  const source = isRecord(value) ? value : {};
+  return {
+    focusMinutes: clampNumber(
+      source.focusMinutes,
+      DEFAULT_SETTINGS.focusMinutes,
+      1,
+      120,
+    ),
+    shortBreakMinutes: clampNumber(
+      source.shortBreakMinutes,
+      DEFAULT_SETTINGS.shortBreakMinutes,
+      1,
+      60,
+    ),
+    longBreakMinutes: clampNumber(
+      source.longBreakMinutes,
+      DEFAULT_SETTINGS.longBreakMinutes,
+      1,
+      90,
+    ),
+    sessionsBeforeLongBreak: clampNumber(
+      source.sessionsBeforeLongBreak,
+      DEFAULT_SETTINGS.sessionsBeforeLongBreak,
+      2,
+      12,
+    ),
+    autoStartBreaks: asBoolean(
+      source.autoStartBreaks,
+      DEFAULT_SETTINGS.autoStartBreaks,
+    ),
+    autoStartFocus: asBoolean(
+      source.autoStartFocus,
+      DEFAULT_SETTINGS.autoStartFocus,
+    ),
+    soundEnabled: asBoolean(
+      source.soundEnabled,
+      DEFAULT_SETTINGS.soundEnabled,
+    ),
+    customTuneDataUrl: asText(source.customTuneDataUrl),
+    customTuneName: asText(source.customTuneName),
+    desktopReminders: asBoolean(
+      source.desktopReminders,
+      DEFAULT_SETTINGS.desktopReminders,
+    ),
+  };
+}
+
+function sanitizeTaskTags(value) {
+  if (!Array.isArray(value)) {
+    return DEFAULT_TASK_TAGS.map((tag) => ({ ...tag }));
+  }
+
+  const seen = new Set();
+  const tags = [];
+
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const id = asText(item.id).trim();
+    if (!id || seen.has(id)) continue;
+
+    seen.add(id);
+    tags.push({
+      id,
+      label: asText(item.label).trim() || id,
+      dot: asText(item.dot) || "bg-zinc-400",
+      badge:
+        asText(item.badge) ||
+        "border-zinc-400/25 bg-zinc-400/10 text-zinc-300",
+      bar: asText(item.bar) || "bg-zinc-400",
+    });
+  }
+
+  // An array with entries but no usable entries is corrupted data, not a
+  // deliberately empty tag list.
+  if (value.length > 0 && tags.length === 0) {
+    return DEFAULT_TASK_TAGS.map((tag) => ({ ...tag }));
+  }
+
+  return tags;
+}
+
+function sanitizeFocusSessions(value) {
+  if (!Array.isArray(value)) return [];
+
+  const sessions = [];
+
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+
+    const endedAt = asFiniteNumber(item.endedAt, NaN);
+    const durationMs = asFiniteNumber(item.durationMs, NaN);
+    if (!Number.isFinite(endedAt) || !Number.isFinite(durationMs)) continue;
+    if (durationMs <= 0) continue;
+
+    const startedAt = asFiniteNumber(item.startedAt, endedAt - durationMs);
+    sessions.push({
+      id: asText(item.id).trim() || `${endedAt}-${sessions.length}`,
+      startedAt,
+      endedAt,
+      durationMs,
+      task: asText(item.task),
+      tag: asText(item.tag).trim() || "general",
+    });
+  }
+
+  return sessions;
+}
+
+function sanitizeTasks(value) {
+  if (!Array.isArray(value)) return [];
+
+  const tasks = [];
+
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+
+    const id = asText(item.id).trim();
+    const title = asText(item.title).trim();
+    if (!id || !title) continue;
+
+    const createdAt = asFiniteNumber(item.createdAt, Date.now());
+    tasks.push({
+      id,
+      title,
+      tag: asText(item.tag).trim() || "general",
+      completed: asBoolean(item.completed, false),
+      createdAt,
+      updatedAt: asFiniteNumber(item.updatedAt, createdAt),
+    });
+  }
+
+  return tasks;
+}
+
+function sanitizeCompletedSessions(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return 0;
+  }
+  return Math.floor(value);
+}
+
+function sanitizeStoredValue(key, value) {
+  switch (key) {
+    case "promodoro:settings":
+      return sanitizeSettings(value);
+    case "promodoro:completed-sessions":
+      return sanitizeCompletedSessions(value);
+    case "promodoro:focus-sessions":
+      return sanitizeFocusSessions(value);
+    case "promodoro:tasks":
+      return sanitizeTasks(value);
+    case "promodoro:task-tags":
+      return sanitizeTaskTags(value);
+    default:
+      return cloneRecord(STORAGE_DEFAULTS[key] ?? null);
+  }
+}
+
+function writeJsonFileAtomic(filePath, value) {
+  const temporaryPath = `${filePath}.tmp`;
+  const serialized = JSON.stringify(value, null, 2);
+  let descriptor = null;
+
+  try {
+    descriptor = fs.openSync(temporaryPath, "w");
+    fs.writeFileSync(descriptor, serialized, "utf8");
+    // Make sure the bytes are on disk before replacing the previous file.
+    fs.fsyncSync(descriptor);
+    fs.closeSync(descriptor);
+    descriptor = null;
+    fs.renameSync(temporaryPath, filePath);
+  } catch (error) {
+    if (descriptor !== null) {
+      try {
+        fs.closeSync(descriptor);
+      } catch {
+        // Ignore close errors while cleaning up a failed write.
+      }
+    }
+    try {
+      fs.unlinkSync(temporaryPath);
+    } catch {
+      // The temporary file may not exist if opening it failed.
+    }
+    throw error;
+  }
+}
+
 ipcMain.handle("store:read", (_event, key) => {
   ensureDataDir();
   const filePath = storageFilePath(key);
+
   try {
     const raw = fs.readFileSync(filePath, "utf-8");
-    if (!raw || raw.trim() === "") return null;
-    return JSON.parse(raw);
+    if (!raw || raw.trim() === "") {
+      const fallback = sanitizeStoredValue(key, undefined);
+      try {
+        writeJsonFileAtomic(filePath, fallback);
+      } catch {
+        // A read-only data folder should still allow the app to start.
+      }
+      return fallback;
+    }
+
+    try {
+      return sanitizeStoredValue(key, JSON.parse(raw));
+    } catch (error) {
+      console.error(
+        `[storage] Could not parse ${path.basename(filePath)}. Repairing with defaults.`,
+        error.message,
+      );
+      const fallback = sanitizeStoredValue(key, undefined);
+      try {
+        writeJsonFileAtomic(filePath, fallback);
+      } catch {
+        // Keep returning usable defaults even if the repair write fails.
+      }
+      return fallback;
+    }
   } catch (error) {
     if (error.code === "ENOENT") return null;
-    throw error;
+    console.error(
+      `[storage] Could not read ${path.basename(filePath)}:`,
+      error.message,
+    );
+    return sanitizeStoredValue(key, undefined);
   }
 });
 
 ipcMain.handle("store:write", (_event, { key, value }) => {
   ensureDataDir();
   const filePath = storageFilePath(key);
-  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  fs.writeFileSync(temporaryPath, JSON.stringify(value, null, 2));
-  fs.renameSync(temporaryPath, filePath);
+  writeJsonFileAtomic(filePath, sanitizeStoredValue(key, value));
   return true;
 });
 
@@ -130,6 +455,125 @@ ipcMain.handle("store:open-folder", async () => {
   return shell.openPath(getDataDir());
 });
 
+function stopPowerSaveBlocker() {
+  if (powerSaveBlockerId === null) return;
+
+  try {
+    if (powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+      powerSaveBlocker.stop(powerSaveBlockerId);
+    }
+  } catch (error) {
+    console.error("[power] Could not stop power-save blocker:", error.message);
+  } finally {
+    powerSaveBlockerId = null;
+  }
+}
+
+function startPowerSaveBlocker() {
+  if (powerSaveBlockerId !== null) {
+    try {
+      if (powerSaveBlocker.isStarted(powerSaveBlockerId)) return;
+    } catch {
+      // Treat an unreadable id as stale and create a fresh blocker.
+    }
+    powerSaveBlockerId = null;
+  }
+
+  try {
+    // Keep the CPU, timers, and audio alive while the screen is allowed to turn
+    // off. Full system suspend only happens when this blocker is not held.
+    powerSaveBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+    console.log("[power] timer active — system suspension blocked");
+  } catch (error) {
+    powerSaveBlockerId = null;
+    console.error("[power] Could not start power-save blocker:", error.message);
+  }
+}
+
+function setPowerSaveBlockerActive(active) {
+  if (active) {
+    startPowerSaveBlocker();
+    return;
+  }
+
+  if (powerSaveBlockerId !== null) {
+    console.log("[power] timer inactive — system suspension allowed");
+  }
+  stopPowerSaveBlocker();
+}
+
+function clearMainTimer() {
+  if (mainTimerTimeout !== null) {
+    clearTimeout(mainTimerTimeout);
+    mainTimerTimeout = null;
+  }
+  activeTimerToken = null;
+  activeTimerDeadline = null;
+}
+
+function notifyRenderer(channel, payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.webContents.isDestroyed()) return;
+  mainWindow.webContents.send(channel, payload);
+}
+
+function scheduleMainTimer(payload) {
+  if (!isRecord(payload)) return false;
+
+  const token = asText(payload.token);
+  const deadline = asFiniteNumber(payload.deadline, NaN);
+  if (!token || !Number.isFinite(deadline)) return false;
+
+  clearMainTimer();
+  activeTimerToken = token;
+  activeTimerDeadline = deadline;
+  startPowerSaveBlocker();
+
+  const delay = Math.max(
+    0,
+    Math.min(deadline - Date.now(), MAX_TIMEOUT_MS),
+  );
+
+  mainTimerTimeout = setTimeout(() => {
+    mainTimerTimeout = null;
+
+    const finishedToken = activeTimerToken;
+    const finishedDeadline = activeTimerDeadline;
+    activeTimerToken = null;
+    activeTimerDeadline = null;
+
+    // Stop here so an auto-started next session can re-arm the blocker through
+    // the renderer. This also guarantees the blocker does not outlive a timer
+    // when auto-start is disabled.
+    stopPowerSaveBlocker();
+
+    notifyRenderer("timer:complete", {
+      token: finishedToken,
+      deadline: finishedDeadline,
+      completedAt: Date.now(),
+    });
+  }, delay);
+
+  return true;
+}
+
+ipcMain.handle("timer:set-active", (_event, active) => {
+  setPowerSaveBlockerActive(active === true);
+  return true;
+});
+
+ipcMain.handle("timer:schedule", (_event, payload) => {
+  return scheduleMainTimer(payload);
+});
+
+ipcMain.handle("timer:cancel", (_event, token) => {
+  if (typeof token !== "string" || token === activeTimerToken) {
+    clearMainTimer();
+    stopPowerSaveBlocker();
+  }
+  return true;
+});
+
 // Packaged pages are loaded from file://, so use IPC for in-app requests
 // instead of relying on a cross-origin request to the loopback HTTP server.
 ipcMain.handle("overlay:available", () => mainWindowReady);
@@ -143,6 +587,7 @@ ipcMain.handle("overlay:show", (_event, payload) => {
 });
 
 function createMainWindow() {
+  rendererCrashRecoveries = 0;
   const window = new BrowserWindow({
     width: 1200,
     height: 840,
@@ -157,6 +602,13 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Completion audio must be allowed to start from the timer/main-process
+      // event rather than only directly inside a click handler.
+      autoplayPolicy: "no-user-gesture-required",
+      // Keep the renderer's interval, IPC handling, and Web Audio playback
+      // running at full speed even when the window is hidden or the display is
+      // off. The main process also tracks the deadline as a second safety net.
+      backgroundThrottling: false,
     },
   });
 
@@ -182,7 +634,33 @@ function createMainWindow() {
       clearTimeout(showFallback);
       showFallback = null;
     }
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow === window) {
+      mainWindow = null;
+      // No renderer can honour a timer once its window is gone.
+      clearMainTimer();
+      stopPowerSaveBlocker();
+    }
+  });
+
+  window.webContents.on("render-process-gone", (_event, details) => {
+    if (details.reason === "clean-exit") return;
+
+    console.error(
+      `[renderer] process gone (${details.reason}); attempting recovery`,
+    );
+    clearMainTimer();
+    stopPowerSaveBlocker();
+
+    if (rendererCrashRecoveries >= 3 || window.isDestroyed()) return;
+    rendererCrashRecoveries += 1;
+    setTimeout(() => {
+      if (window.isDestroyed()) return;
+      if (app.isPackaged) {
+        window.reload();
+      } else {
+        window.loadURL(DEV_URL).catch(() => {});
+      }
+    }, 1000);
   });
 
   if (app.isPackaged) {
@@ -555,6 +1033,16 @@ if (!app.requestSingleInstanceLock()) {
     // benefit when no break is showing.
     server.listen(OVERLAY_PORT, "127.0.0.1");
 
+    // If the OS still enters sleep (for example the user closes the lid), tell
+    // the renderer to reconcile the wall clock as soon as it wakes up.
+    powerMonitor.on("suspend", () => {
+      notifyRenderer("power:suspend", { at: Date.now() });
+    });
+
+    powerMonitor.on("resume", () => {
+      notifyRenderer("power:resume", { at: Date.now() });
+    });
+
     screen.on("display-added", () => {
       if (!isShowing || !pendingPayload) return;
       syncDisplayWindows();
@@ -603,6 +1091,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", () => {
     if (hideTimer) clearTimeout(hideTimer);
     if (fadeTimer) clearTimeout(fadeTimer);
+    clearMainTimer();
+    stopPowerSaveBlocker();
     server.close();
   });
 }

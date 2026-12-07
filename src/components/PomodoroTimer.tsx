@@ -39,7 +39,7 @@ export function PomodoroTimer() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reportsOpen, setReportsOpen] = useState(false);
-  const meta = MODE_META[mode];
+  const meta = MODE_META[mode] ?? MODE_META.focus;
 
   useEffect(() => {
     document.title = `${formatTime(remainingMs)} · ${meta.label} — Pomodoro`;
@@ -138,7 +138,7 @@ export function PomodoroTimer() {
                       : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"
                   }`}
                 >
-                  {MODE_META[item].label}
+                  {MODE_META[item]?.label ?? item}
                 </button>
               );
             })}

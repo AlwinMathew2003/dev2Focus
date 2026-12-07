@@ -20,7 +20,7 @@ export function TimerDisplay({
   remainingMs,
   progress,
 }: TimerDisplayProps) {
-  const meta = MODE_META[mode];
+  const meta = MODE_META[mode] ?? MODE_META.focus;
   const clamped = Math.min(1, Math.max(0, progress));
   const elapsed = 1 - clamped;
   const elapsedPercent = Math.round(elapsed * 100);
@@ -34,7 +34,7 @@ export function TimerDisplay({
           }`}
         />
         <span className={status === "running" ? meta.text : "text-zinc-500"}>
-          {statusLabel[status]}
+          {statusLabel[status] ?? "Ready"}
         </span>
       </div>
 

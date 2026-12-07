@@ -219,7 +219,7 @@ export function SettingsPanel({
                       value={editTagLabel}
                       onChange={(event) => setEditTagLabel(event.target.value)}
                       maxLength={32}
-                      aria-label={`Rename ${tag.label}`}
+                      aria-label={`Rename ${tag.label || tag.id}`}
                       className="h-8 min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-2 text-xs text-white outline-none"
                     />
                     <button
@@ -251,14 +251,14 @@ export function SettingsPanel({
                   <>
                     <span className={`h-2 w-2 rounded-full ${tag.dot}`} />
                     <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">
-                      {tag.label}
+                      {tag.label || tag.id}
                     </span>
                     <button
                       type="button"
-                      aria-label={`Edit ${tag.label}`}
+                      aria-label={`Edit ${tag.label || tag.id}`}
                       onClick={() => {
                         setEditingTagId(tag.id);
-                        setEditTagLabel(tag.label);
+                        setEditTagLabel(tag.label || tag.id);
                       }}
                       className="px-1 text-zinc-500 hover:text-sky-300"
                     >
@@ -266,9 +266,9 @@ export function SettingsPanel({
                     </button>
                     <button
                       type="button"
-                      aria-label={`Delete ${tag.label}`}
+                      aria-label={`Delete ${tag.label || tag.id}`}
                       onClick={() => {
-                        if (!window.confirm(`Delete the ${tag.label} tag?`)) return;
+                        if (!window.confirm(`Delete the ${tag.label || tag.id} tag?`)) return;
                         setTaskTags((current) =>
                           current.filter((item) => item.id !== tag.id),
                         );
